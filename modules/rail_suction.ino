@@ -13,12 +13,14 @@
 #define CLK_PIN 9
 #define CW_PIN 8
 #define RELAY_PIN 7
+#define KNOB_PIN A1
 
 const int RELAY_ON = LOW;
 const int RELAY_OFF = HIGH;
 
 // 이동 방향이 반대이면 true로 변경
 const bool INVERT_DIRECTION = false;
+const bool INVERT_KNOB_DIRECTION = false;
 
 AccelStepper motor(
   AccelStepper::DRIVER,
@@ -41,11 +43,22 @@ const float MIN_MM = 0.0;
 const float MAX_MM = 1000.0;
 const float HOME_MM = 0.0;
 
-float speedSteps = 400.0 * 2000.0 / 150.0;    // 400 mm/s (= 5333 steps/s)
-float accelSteps = 1500.0 * 2000.0 / 150.0;   // 1500 mm/s^2 (= 20000 steps/s^2)
+float speedSteps = 300.0 * 2000.0 / 150.0;    // 300 mm/s (= 4000 steps/s)
+float accelSteps = 200.0 * 2000.0 / 150.0;    // 200 mm/s^2 (~2667 steps/s^2)
 
 const float MAX_SPEED = 5400.0;   // 400 mm/s * 13.333 steps/mm = 5333
 const float MAX_ACCEL = 20100.0;  // 1500 mm/s^2 (= 20000) + float 오차 여유
+
+const float KNOB_SPEED_MM_S = 20.0;
+const float KNOB_ACCEL_MM_S2 = 75.0;
+const int KNOB_CENTER_MIN = 384;
+const int KNOB_CENTER_MAX = 640;
+const int KNOB_DEAD_ZONE = 45;
+const int KNOB_CENTER_TOLERANCE = 12;
+const int KNOB_ADC_MIN = 32;
+const int KNOB_ADC_MAX = 991;
+const unsigned long KNOB_SAMPLE_MS = 10;
+const unsigned long KNOB_SETTLE_MS = 250;
 
 // =====================================
 // RANDOM TEST SETTINGS
@@ -71,6 +84,13 @@ bool moving = false;
 bool returning = false;
 bool stopping = false;
 bool suction = false;
+
+bool manualMode = false;
+bool knobReady = false;
+int knobCenter = 512;
+int jogDirection = 0;
+unsigned long knobLastSample = 0;
+unsigned long knobCenteredSince = 0;
 
 int count = 0;
 
@@ -100,6 +120,9 @@ void moveMM(float mm);
 void printPosition();
 void printStatus();
 void printHelp();
+void stopMotion();
+void exitManualMode();
+void updateManualMode();
 
 bool readNumber(const char* p, float &value);
 
@@ -117,6 +140,9 @@ void setup() {
   // Relay OFF
   digitalWrite(RELAY_PIN, RELAY_OFF);
   pinMode(RELAY_PIN, OUTPUT);
+
+  // A disconnected wiper reads near 1023 instead of floating.
+  pinMode(KNOB_PIN, INPUT_PULLUP);
 
   Serial.begin(115200);
 
@@ -204,7 +230,7 @@ void loop() {
   motor.run();
 
   // Movement completed
-  if (moving && motor.distanceToGo() == 0) {
+  if (moving && !motor.isRunning()) {
 
     moving = false;
 
@@ -224,6 +250,11 @@ void loop() {
     }
 
     printPosition();
+
+    if (!manualMode) {
+      motor.setMaxSpeed(speedSteps);
+      motor.setAcceleration(accelSteps);
+    }
 
     if (returning) {
 
@@ -256,6 +287,10 @@ void loop() {
 
     }
 
+  }
+
+  if (manualMode) {
+    updateManualMode();
   }
 
 }
@@ -443,26 +478,13 @@ void processCommand(char* cmd) {
     testing = false;
     returning = false;
 
-    if (moving && !stopping) {
-
-      motor.stop();
-
-      long stopTarget = constrain(
-        motor.targetPosition(),
-        minPositionSteps(),
-        maxPositionSteps()
-      );
-
-      motor.moveTo(stopTarget);
-
-      stopping = true;
-
-      Serial.println(F("STOPPING"));
-
-    } else if (!moving) {
-
+    if (manualMode) {
+      exitManualMode();
+    } else if (moving) {
+      stopMotion();
+    }
+    if (!moving) {
       Serial.println(F("ALREADY STOPPED"));
-
     }
 
     return;
@@ -500,6 +522,52 @@ void processCommand(char* cmd) {
     printHelp();
     return;
 
+  }
+
+  if (strcmp_P(cmd, PSTR("KNOB")) == 0) {
+    Serial.print(F("KNOB ADC: "));
+    Serial.println(analogRead(KNOB_PIN));
+    return;
+  }
+
+  if (strcmp_P(cmd, PSTR("MODE SERIAL")) == 0) {
+    exitManualMode();
+    Serial.println(F("MODE: SERIAL"));
+    return;
+  }
+
+  if (strcmp_P(cmd, PSTR("MODE MANUAL")) == 0) {
+    if (manualMode) {
+      Serial.println(F("MODE: MANUAL"));
+      return;
+    }
+    if (moving || testing) {
+      Serial.println(F("ERROR: Motor busy"));
+      return;
+    }
+    if (!initialized) {
+      Serial.println(F("ERROR: INITIALIZE first"));
+      return;
+    }
+    const int adc = analogRead(KNOB_PIN);
+    if (adc < KNOB_CENTER_MIN || adc > KNOB_CENTER_MAX) {
+      Serial.println(F("ERROR: Center knob first (ADC 384-640)"));
+      return;
+    }
+
+    knobCenter = adc;
+    knobCenteredSince = knobLastSample = millis();
+    knobReady = false;
+    motor.setMaxSpeed(min(KNOB_SPEED_MM_S * stepsPerMM, MAX_SPEED));
+    motor.setAcceleration(min(KNOB_ACCEL_MM_S2 * stepsPerMM, MAX_ACCEL));
+    manualMode = true;
+    Serial.println(F("MODE: MANUAL"));
+    return;
+  }
+
+  if (manualMode) {
+    Serial.println(F("ERROR: Use MODE SERIAL first"));
+    return;
   }
 
   // Block other commands while moving
@@ -787,6 +855,79 @@ void processCommand(char* cmd) {
 
 }
 
+// Use AccelStepper's braking profile, still bounded by the calibrated rail ends.
+void stopMotion() {
+  if (stopping) {
+    return;
+  }
+  motor.stop();
+  const long stopTarget = constrain(motor.targetPosition(), minPositionSteps(), maxPositionSteps());
+  motor.moveTo(stopTarget);
+  stopping = true;
+  Serial.println(F("STOPPING"));
+}
+
+void exitManualMode() {
+  if (!manualMode) {
+    return;
+  }
+  manualMode = false;
+  knobReady = false;
+  if (moving) {
+    stopMotion();
+  } else {
+    motor.setMaxSpeed(speedSteps);
+    motor.setAcceleration(accelSteps);
+  }
+}
+
+void updateManualMode() {
+  const unsigned long now = millis();
+  if (now - knobLastSample < KNOB_SAMPLE_MS) {
+    return;
+  }
+  knobLastSample = now;
+  const int adc = analogRead(KNOB_PIN);
+  if (adc <= KNOB_ADC_MIN || adc >= KNOB_ADC_MAX) {
+    exitManualMode();
+    Serial.println(F("ERROR: Knob signal at ADC limit; MODE: SERIAL"));
+    return;
+  }
+
+  const int offset = adc - knobCenter;
+  if (!knobReady) {
+    if (abs(offset) > KNOB_CENTER_TOLERANCE) {
+      knobCenteredSince = now;
+    } else if (now - knobCenteredSince >= KNOB_SETTLE_MS) {
+      knobReady = true;
+      Serial.println(F("KNOB READY"));
+    }
+    return;
+  }
+
+  // With 5V on the left pin and GND on the right, lower ADC means +rail.
+  const int knobDirection = (offset < -KNOB_DEAD_ZONE) - (offset > KNOB_DEAD_ZONE);
+  const int direction = INVERT_KNOB_DIRECTION ? -knobDirection : knobDirection;
+  if (moving) {
+    if (direction != jogDirection) {
+      stopMotion();
+    }
+    return;
+  }
+  if (direction == 0) {
+    return;
+  }
+
+  const long endSteps = direction > 0 ? maxPositionSteps() : minPositionSteps();
+  if (motor.currentPosition() == endSteps) {
+    return;
+  }
+  jogDirection = direction;
+  targetMM = direction > 0 ? MAX_MM : MIN_MM;
+  motor.moveTo(endSteps);
+  moving = true;
+}
+
 // =====================================
 // NUMBER VALIDATION
 // =====================================
@@ -903,6 +1044,11 @@ void printStatus() {
 
   Serial.println(F("=========================="));
 
+  Serial.println(manualMode ? F("MODE: MANUAL") : F("MODE: SERIAL"));
+  if (manualMode) {
+    Serial.println(knobReady ? F("KNOB READY: YES") : F("KNOB READY: NO"));
+  }
+
   Serial.print(F("INITIALIZED: "));
 
   if (initialized) {
@@ -987,6 +1133,9 @@ void printHelp() {
 
   Serial.println(F("START      : Random test"));
   Serial.println(F("STOP       : Stop movement"));
+  Serial.println(F("MODE MANUAL: Enable centered A1 knob"));
+  Serial.println(F("MODE SERIAL: Stop knob and use serial control"));
+  Serial.println(F("KNOB       : Show A1 ADC reading"));
 
   Serial.println(F("MEASURE 502: Correct position"));
   Serial.println(F("CAL 150    : Calibrate distance"));

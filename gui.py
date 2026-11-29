@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import os
 import queue
+import shlex
 import shutil
 import signal
 import subprocess
@@ -30,6 +31,8 @@ import time
 import tkinter as tk
 from pathlib import Path
 from tkinter import ttk, scrolledtext, messagebox, filedialog
+
+from modules.arm.can_link import CanInterfaceDown, FEEDBACK_IDS, PiperCanLink
 
 ROOT = Path(__file__).resolve().parent
 IS_MAC = sys.platform == "darwin"
@@ -750,11 +753,12 @@ class AlgorithmDevScreen(Screen):
 
 
 class ArmDevScreen(Screen):
-    """arm 개발 — demo 녹화 + 함수 호출 테스트."""
+    """arm — demo 녹화 + 함수 호출 테스트."""
 
     def build(self):
         self.root.title("개발자 — arm")
-        self.header("arm 개발", back_to=DeveloperMenuScreen)
+        self.header("arm", back_to=DeveloperMenuScreen)
+        self._build_can_controls()
 
         rec = (ttk.LabelFrame(self.container, text="데모 녹화 (실물 Piper CAN)"))
         rec.pack(fill="x", padx=10, pady=4)
@@ -763,9 +767,6 @@ class ArmDevScreen(Screen):
         self.name = tk.StringVar(value="mv_pos")
         ttk.Combobox(r, textvariable=self.name, values=["mv_pos", "approach_to_buffer"],
                      width=20, state="readonly").pack(side="left", padx=(4, 16))
-        ttk.Label(r, text="CAN").pack(side="left")
-        self.can = tk.StringVar(value="can0")
-        ttk.Entry(r, textvariable=self.can, width=8).pack(side="left", padx=(4, 16))
         ttk.Label(r, text="port (선택)").pack(side="left")
         self.port = tk.StringVar(value="")
         ttk.Entry(r, textvariable=self.port, width=24).pack(side="left", padx=(4, 16))
@@ -791,6 +792,123 @@ class ArmDevScreen(Screen):
 
         self.make_log(height=14)
 
+    def _build_can_controls(self):
+        self.can_link = PiperCanLink()
+        self._can_after = None
+        self._can_activation = None
+        self.can = tk.StringVar(value="can0")
+        self.can_status = tk.StringVar(value="연결 안 됨")
+
+        frame = ttk.LabelFrame(self.container, text="PiPER CAN 연결 (상태·관절 피드백)")
+        frame.pack(fill="x", padx=10, pady=4)
+        row = ttk.Frame(frame)
+        row.pack(fill="x", padx=8, pady=6)
+        ttk.Label(row, text="CAN 인터페이스").pack(side="left")
+        self.can_entry = ttk.Entry(row, textvariable=self.can, width=10)
+        self.can_entry.pack(side="left", padx=(4, 12))
+        self.can_connect = ttk.Button(row, text="연결", width=10, command=self._toggle_can)
+        self.can_connect.pack(side="left")
+        ttk.Label(row, textvariable=self.can_status).pack(side="left", padx=12)
+
+    def _toggle_can(self):
+        if self.can_link.bus is not None:
+            self._close_can()
+            self.can_status.set("연결 안 됨")
+            self.log_q.put(("note", "PiPER CAN 피드백 연결을 끊었습니다.\n"))
+            return
+        interface = self.can.get().strip()
+        self.can.set(interface)
+        try:
+            self._open_can(interface)
+        except CanInterfaceDown:
+            self._activate_can(interface)
+        except (OSError, ImportError) as error:
+            self._can_failed(error)
+
+    def _activate_can(self, interface):
+        pkexec, ip = shutil.which("pkexec"), shutil.which("ip")
+        command = ["ip", "link", "set", interface, "up", "type", "can", "bitrate", "1000000"]
+        if not pkexec or not ip:
+            self._can_failed(f"터미널에서 {shlex.join(['sudo', *command])} 실행 후 다시 연결하세요.")
+            return
+        try:
+            self._can_activation = subprocess.Popen(
+                [pkexec, ip, *command[1:]], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+        except OSError as error:
+            self._can_failed(error)
+            return
+        self.can_connect.config(state="disabled")
+        self.can_entry.config(state="disabled")
+        self.can_status.set(f"{interface} 활성화 중 · 관리자 인증 대기")
+        self._can_after = self.root.after(100, self._poll_can_activation, interface, command)
+
+    def _poll_can_activation(self, interface, command):
+        self._can_after = None
+        process = self._can_activation
+        if process.poll() is None:
+            self._can_after = self.root.after(100, self._poll_can_activation, interface, command)
+            return
+        self._can_activation = None
+        _, error = process.communicate()
+        if process.returncode:
+            reason = error.strip() or f"{interface} 활성화 실패 (코드 {process.returncode})"
+            self._can_failed(f"{reason}\n터미널 명령 · {shlex.join(['sudo', *command])}")
+            return
+        try:
+            self._open_can(interface)
+        except (OSError, ImportError) as error:
+            self._can_failed(error)
+
+    def _open_can(self, interface):
+        self.can_link.connect(interface)
+        self.can_entry.config(state="disabled")
+        self.can_connect.config(text="연결 끊기", state="normal")
+        self._can_has_feedback = None
+        self._can_connected_at = time.monotonic()
+        self._poll_can_feedback()
+
+    def _poll_can_feedback(self):
+        self._can_after = None
+        try:
+            received = self.can_link.poll()
+        except OSError as error:
+            self._can_failed(error)
+            return
+        ready = len(received) == len(FEEDBACK_IDS)
+        interface = self.can.get()
+        if ready:
+            self.can_status.set(f"{interface} · PiPER 피드백 수신 중")
+        elif time.monotonic() - self._can_connected_at < 2:
+            self.can_status.set(f"{interface} · 피드백 대기 중")
+        else:
+            self.can_status.set(f"{interface} · 피드백 {len(received)}/{len(FEEDBACK_IDS)} · 팔 전원과 CAN 배선 확인")
+        if ready and self._can_has_feedback is not True:
+            self.log_q.put(("done", f"[{interface}] PiPER 상태와 관절 피드백 수신.\n"))
+        elif not ready and self._can_has_feedback is True:
+            self.log_q.put(("warn", f"[{interface}] PiPER 피드백이 끊겼습니다.\n"))
+        self._can_has_feedback = ready
+        self._can_after = self.root.after(100, self._poll_can_feedback)
+
+    def _close_can(self):
+        if self._can_after is not None:
+            self.root.after_cancel(self._can_after)
+            self._can_after = None
+        if self._can_activation is not None:
+            self._can_activation.terminate()
+            self._can_activation = None
+        self.can_link.disconnect()
+        self.can_connect.config(text="연결", state="normal")
+        self.can_entry.config(state="normal")
+
+    def _can_failed(self, error):
+        self._close_can()
+        self.can_status.set("CAN 연결 실패 · 로그 확인")
+        self.log_q.put(("err", f"PiPER CAN 연결 실패 · {error}\n"))
+
+    def destroy(self):
+        self._close_can()
+        super().destroy()
+
     def _record(self):
         cmd = [python_cmd(need_viewer=False), "manager/demos/record.py",
                "--name", self.name.get(), "--backend", "real",
@@ -798,15 +916,17 @@ class ArmDevScreen(Screen):
         if self.port.get():
             release_link(self.log_q)
             cmd += ["--port", self.port.get()]
-        shell = f'cd "{ROOT}" && {" ".join(cmd)}; echo; echo "[종료]"; read -n 1'
+        shell = f'cd {shlex.quote(str(ROOT))} && {shlex.join(cmd)}; echo; echo "[종료]"; read -n 1'
         if IS_MAC:
             subprocess.Popen(["osascript", "-e",
-                              f'tell application "Terminal"\n  activate\n  do script "{shell}"\nend tell'])
+                              'on run argv\n  tell application "Terminal"\n    activate\n'
+                              '    do script (item 1 of argv)\n  end tell\nend run', shell])
             self.log_q.put(("note", "새 Terminal 창에서 녹화 중.\n"))
         elif sys.platform.startswith("linux"):
             for term in ("gnome-terminal", "konsole", "xterm"):
                 if shutil.which(term):
-                    argv = [term, "--", "bash", "-c", shell] if term == "gnome-terminal" else [term, "-e", f"bash -c '{shell}'"]
+                    sep = "--" if term == "gnome-terminal" else "-e"
+                    argv = [term, sep, "bash", "-c", shell]
                     subprocess.Popen(argv)
                     self.log_q.put(("note", f"{term} 새 창에서 녹화 중.\n"))
                     return
@@ -823,7 +943,7 @@ class ArmDevScreen(Screen):
             port = self.port.get() or "/dev/ttyACM0"
             robot_init = (
                 f"robot = Robot.dual(s.m, s.d, "
-                f"arduino_port='{port}', can='{self.can.get()}', on_step=on_step)"
+                f"arduino_port={port!r}, can={self.can.get()!r}, on_step=on_step)"
             )
         else:
             robot_init = "robot = Robot.sim(s.m, s.d, on_step=on_step)"
@@ -883,7 +1003,7 @@ class SuctionDevScreen(Screen):
 
 
 class CameraDevScreen(Screen):
-    """camera 개발 — wrist + overview RGB 표시."""
+    """Camera 개발 — wrist + overview RGB 표시."""
 
     def build(self):
         self.root.title("개발자 — camera")
@@ -900,12 +1020,6 @@ class CameraDevScreen(Screen):
         ttk.Entry(r, textvariable=self.over, width=6).pack(side="left", padx=(4, 16))
         ttk.Button(r, text="▶ 양쪽 RGB 표시", command=self._run).pack(side="left", padx=4)
         ttk.Button(r, text="■ Stop", command=self.runner.stop).pack(side="left", padx=4)
-
-        note = (
-            "wrist cam (lerobot SO101 arm 장착) 와 overview cam (Intel D435) 의 RGB 를 OpenCV 창 2 개로 띄웁니다.\n"
-            "장치 index 는 ls /dev/video* (Linux) 또는 system_profiler SPCameraDataType (Mac) 로 확인."
-        )
-        (ttk.Label(self.container, text=note, justify="left", foreground="#555")).pack(anchor="w", padx=14, pady=4)
 
         self.make_log(height=10)
 
@@ -964,7 +1078,7 @@ class RailDevScreen(Screen):
         ttk.Button(r2, text="MOVE", width=10, command=self._move).pack(side="left", padx=(0, 24))
 
         ttk.Label(r2, text=f"SPEED (mm/s, ~{self.SPEED_MAX_MM_S:.0f})").pack(side="left")
-        self.speed_mm = tk.StringVar(value="400")
+        self.speed_mm = tk.StringVar(value="300")
         e_speed = ttk.Entry(r2, textvariable=self.speed_mm, width=10)
         e_speed.pack(side="left", padx=(4, 4))
         e_speed.bind("<Return>", lambda _e: self._speed())
@@ -972,11 +1086,24 @@ class RailDevScreen(Screen):
 
         r3 = ttk.Frame(ctl); r3.pack(fill="x", padx=8, pady=6)
         ttk.Label(r3, text=f"ACCEL (mm/s², ~{self.ACCEL_MAX_MM_S2:.0f}) — 낮으면 출발·정지가 굼뜸").pack(side="left")
-        self.accel_mm = tk.StringVar(value="1500")
+        self.accel_mm = tk.StringVar(value="200")
         e_accel = ttk.Entry(r3, textvariable=self.accel_mm, width=10)
         e_accel.pack(side="left", padx=(4, 4))
         e_accel.bind("<Return>", lambda _e: self._accel())
         ttk.Button(r3, text="ACCEL 설정", width=12, command=self._accel).pack(side="left")
+
+        r4 = ttk.Frame(ctl)
+        r4.pack(fill="x", padx=8, pady=6)
+        ttk.Button(r4, text="노브 수동", command=lambda: self._send("MODE MANUAL")).pack(side="left", padx=4)
+        ttk.Button(r4, text="시리얼 제어", command=lambda: self._send("MODE SERIAL")).pack(side="left", padx=4)
+        ttk.Button(r4, text="노브 값", command=lambda: self._send("KNOB")).pack(side="left", padx=4)
+        ttk.Button(r4, text="상태", command=lambda: self._send("STATUS")).pack(side="left", padx=4)
+        ttk.Label(r4, text="실측 위치 (mm)").pack(side="left", padx=(20, 4))
+        self.measured_mm = tk.StringVar()
+        e_measure = ttk.Entry(r4, textvariable=self.measured_mm, width=10)
+        e_measure.pack(side="left", padx=4)
+        e_measure.bind("<Return>", lambda _e: self._measure())
+        ttk.Button(r4, text="적용", command=self._measure).pack(side="left", padx=4)
 
         tests = (ttk.LabelFrame(self.container, text="테스트 (test.py rail 전체)"))
         tests.pack(fill="x", padx=10, pady=4)
@@ -1006,6 +1133,13 @@ class RailDevScreen(Screen):
             self.log_q.put(("err", f"MOVE 값은 0 ~ 1000 mm: {self.move_mm.get()!r}\n"))
             return
         self._send(f"MOVE {mm:.3f}")
+
+    def _measure(self):
+        mm = self._parse(self.measured_mm.get())
+        if mm is None or not (0.0 <= mm <= 1000.0):
+            self.log_q.put(("err", "실측 위치는 0~1000 mm로 입력하세요.\n"))
+            return
+        self._send(f"MEASURE {mm:.3f}")
 
     def _speed(self):
         v = self._parse(self.speed_mm.get())
@@ -1050,12 +1184,20 @@ def main():
 
     nav = Navigator(root)
     nav.go(WelcomeScreen)
+
+    def close_window():
+        if isinstance(nav.current, ArmDevScreen):
+            nav.current.destroy()
+        root.destroy()
+
+    root.protocol("WM_DELETE_WINDOW", close_window)
     _front(root)
     print("[gui] 창 표시됨.", flush=True)
     try:
         root.mainloop()
     except KeyboardInterrupt:
         print("[gui] 종료 (Ctrl-C)", flush=True)
+        close_window()
     finally:
         LINK.disconnect()
 
