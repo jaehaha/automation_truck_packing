@@ -1007,19 +1007,24 @@ class CameraDevScreen(Screen):
 
     def build(self):
         self.root.title("개발자 — camera")
-        self.header("camera (wrist + overview)", back_to=DeveloperMenuScreen)
+        self.header("Camera modules (기본: wrist + overview)", back_to=DeveloperMenuScreen)
 
         info = (ttk.LabelFrame(self.container, text="설정"))
         info.pack(fill="x", padx=10, pady=4)
         r = ttk.Frame(info); r.pack(fill="x", padx=8, pady=6)
-        ttk.Label(r, text="wrist 장치 index").pack(side="left")
+        ttk.Label(r, text="wrist index").pack(side="left")
         self.wrist = tk.StringVar(value="0")
         ttk.Entry(r, textvariable=self.wrist, width=6).pack(side="left", padx=(4, 16))
-        ttk.Label(r, text="overview 장치 index").pack(side="left")
+        ttk.Label(r, text="overview index").pack(side="left")
         self.over = tk.StringVar(value="1")
         ttk.Entry(r, textvariable=self.over, width=6).pack(side="left", padx=(4, 16))
-        ttk.Button(r, text="▶ 양쪽 RGB 표시", command=self._run).pack(side="left", padx=4)
+        ttk.Button(r, text="▶ RGB display", command=self._run).pack(side="left", padx=4)
         ttk.Button(r, text="■ Stop", command=self.runner.stop).pack(side="left", padx=4)
+
+        note = (
+            "index = ls /dev/video* (Linux) 또는 system_profiler SPCameraDataType (Mac) 으로 확인."
+        )
+        (ttk.Label(self.container, text=note, justify="left", foreground="#555")).pack(anchor="w", padx=14, pady=4)
 
         self.make_log(height=10)
 
