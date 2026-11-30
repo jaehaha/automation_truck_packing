@@ -5,3 +5,11 @@
 4. rail(600)
 
 
+1. reset
+2. approach_to_buffer
+3. grip
+4. mv_pos
+5. rail(700)
+6. packing
+7. un_grip
+8. rail(home) -> mv_pos

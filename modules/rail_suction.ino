@@ -41,6 +41,7 @@ float positionOffset = 0.0;
 // Opposite side = 0 mm
 const float MIN_MM = 0.0;
 const float MAX_MM = 1000.0;
+const float JOG_MAX_MM = 200.0;   // JOG 한 번에 허용하는 최대 상대 이동 (mm)
 const float HOME_MM = 0.0;
 
 float speedSteps = 300.0 * 2000.0 / 150.0;    // 300 mm/s (= 4000 steps/s)
@@ -744,6 +745,41 @@ void processCommand(char* cmd) {
 
   }
 
+  // -----------------------------------
+  // JOG : Relative move, INITIALIZE 없이도 가능 (GUI 키보드 모드)
+  //   초기화됨  → REL 과 같음 (0~1000 mm 소프트 리밋 적용)
+  //   초기화 전 → 위치를 모르므로 리밋 없이 현재 스텝에서 상대 이동 (한 번 최대 JOG_MAX_MM)
+  // -----------------------------------
+
+  if (strncmp_P(cmd, PSTR("JOG "), 4) == 0) {
+
+    if (!readNumber(cmd + 4, value) || fabs(value) > JOG_MAX_MM) {
+
+      Serial.println(F("ERROR: Invalid JOG"));
+      return;
+
+    }
+
+    if (initialized) {
+
+      moveMM(currentMM() + value);
+      return;
+
+    }
+
+    motor.moveTo(motor.currentPosition() + lround(value * stepsPerMM));
+
+    moving = true;
+    stopping = false;
+
+    Serial.print(F("JOGGING: "));
+    Serial.print(value, 3);
+    Serial.println(F(" mm (not initialized, no limits)"));
+
+    return;
+
+  }
+
   // Check initialization
   if (!initialized) {
 
@@ -861,7 +897,10 @@ void stopMotion() {
     return;
   }
   motor.stop();
-  const long stopTarget = constrain(motor.targetPosition(), minPositionSteps(), maxPositionSteps());
+  // 초기화 전(JOG)에는 스텝 0 이 실제 위치와 무관하므로 리밋으로 자르지 않는다 (자르면 반대로 되돌아감)
+  const long stopTarget = initialized
+    ? constrain(motor.targetPosition(), minPositionSteps(), maxPositionSteps())
+    : motor.targetPosition();
   motor.moveTo(stopTarget);
   stopping = true;
   Serial.println(F("STOPPING"));
@@ -1123,6 +1162,7 @@ void printHelp() {
   Serial.println(F("OFF        : Suction OFF"));
 
   Serial.println(F("MOVE 500   : Absolute mm"));
+  Serial.println(F("JOG -50    : Relative mm (no INIT needed)"));
   Serial.println(F("REL 100    : Relative +100mm"));
   Serial.println(F("REL -100   : Relative -100mm"));
 

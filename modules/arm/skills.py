@@ -66,14 +66,15 @@ def _load_demo(name: str):
     return z["waypoints"]
 
 def reset(robot, speed: float = 10):
-    """관절(j1~j6) + 레일 모두 0 으로 복귀.
+    """레일은 0 으로, 관절(j1~j6) 은 MV_POS_DEG 로 동시에 복귀.
 
-    robot.follow 가 매 보간 step 에서 `rail.command(x)` + `arm.command(q)` 를 동시에 호출해
-    레일과 관절이 함께 선형으로 0 까지 이동. (Rail.mv/home 도 결국 내부에서 command 를 호출.)
+    robot.follow 가 매 보간 step 에서 `rail.command(x)` + `arm.command(q)` 를 함께 호출해
+    레일과 관절이 같은 시간 동안 선형으로 목표까지 이동한다.
+    실물은 reset_real (관절) + 아두이노 MOVE 0 (레일, GUI 가 전송) 으로 나눠 동시에 구동.
     """
     state = robot.state()
     cur = np.concatenate(([state.rail], state.q))     # [rail, j1..j6] 현재
-    tgt = np.zeros(7)                                  # 레일 + 관절 전부 0
+    tgt = np.r_[0.0, np.radians(MV_POS_DEG)]           # 레일 0, 관절 MV_POS_DEG
     robot.follow([cur, tgt], speed=speed)
 
 
@@ -164,6 +165,11 @@ def mv_pos_real(arm, on_feedback=None, speed_deg_s: float = 30.0):
     _move_real(arm, MV_POS_DEG, on_feedback, speed_deg_s, name="mv_pos")
 
 
+def reset_real(arm, on_feedback=None, speed_deg_s: float = 30.0):
+    """reset 의 실물 관절 부분 — MV_POS_DEG 로 이동. 레일 MOVE 0 은 호출 측(GUI)이 아두이노로 동시에 보낸다."""
+    _move_real(arm, MV_POS_DEG, on_feedback, speed_deg_s, name="reset")
+
+
 POWER_OFF_DEG = np.array([-2.8, 65.0, -104.0, -2.0, 39.9, 0.0])  # 전원 끄기 전 휴식 자세 [j1..j6], deg
 
 
@@ -178,23 +184,47 @@ def power_off(arm, on_feedback=None, speed_deg_s: float = 30.0):
     arm.disable()
 
 
-APPROACH_TO_BUFFER_DEG = np.array([0.0, 0.0, -15.1, -1.0, -69.0, 0.0])  # record.md "물체 잡는 위치" [j1..j6], deg
-
+APPROACH_TO_BUFFER_DEG = np.array([0.0, 0.0, -15.9, -0.9, -69.0, 0.0])  # record.md "물체 잡는 위치" [j1..j6], deg
+# 0.0, 0.0, -15.1, -1.0, -69.0, 0.0
+APPROACH_TO_BUFFER_FINAL_DEG = np.array([0.0, 0.0, -17.8, -0.9, -69.0, 0.0])  # APPROACH_TO_BUFFER_DEG 다음 최종 자세 [j1..j6], deg
 
 def approach_to_buffer(robot, speed: float = 0.3):
-    """투입 공간(물체 잡는 위치)으로 이동 — 관절만 APPROACH_TO_BUFFER_DEG 로. 레일은 현재 위치 유지.
+    """투입 공간(물체 잡는 위치)으로 이동 — 관절만 APPROACH_TO_BUFFER_DEG → APPROACH_TO_BUFFER_FINAL_DEG 순서로.
+    레일은 현재 위치 유지.
 
     speed 는 Robot.follow 배율 (mv_pos 와 같음). 실물은 approach_to_buffer_real 사용.
     """
     state = robot.state()
     cur = np.concatenate(([state.rail], state.q))
     tgt = np.r_[state.rail, np.radians(APPROACH_TO_BUFFER_DEG)]
-    robot.follow([cur, tgt], speed=speed)
+    final = np.r_[state.rail, np.radians(APPROACH_TO_BUFFER_FINAL_DEG)]
+    robot.follow([cur, tgt, final], speed=speed)
 
 
 def approach_to_buffer_real(arm, on_feedback=None, speed_deg_s: float = 30.0):
-    """실물 PiPER 관절 6개를 APPROACH_TO_BUFFER_DEG 로 이동 (arm 은 이미 enable 상태여야 함)."""
+    """실물 PiPER 관절 6개를 APPROACH_TO_BUFFER_DEG → APPROACH_TO_BUFFER_FINAL_DEG 순서로 이동
+    (arm 은 이미 enable 상태여야 함). 첫 자세에 도착을 확인한 뒤 다음 자세로 간다."""
     _move_real(arm, APPROACH_TO_BUFFER_DEG, on_feedback, speed_deg_s, name="approach_to_buffer")
+    _move_real(arm, APPROACH_TO_BUFFER_FINAL_DEG, on_feedback, speed_deg_s, name="approach_to_buffer_final")
+
+
+PACKING_DEG = np.array([-2.9, 41.0, -78.9, 0.0, 47.8, 0.0])  # packing 자세 [j1..j6], deg
+
+
+def packing(robot, speed: float = 0.3):
+    """packing 자세로 이동 — 관절만 PACKING_DEG 로. 레일은 현재 위치 유지.
+
+    speed 는 Robot.follow 배율 (mv_pos 와 같음). 실물은 packing_real 사용.
+    """
+    state = robot.state()
+    cur = np.concatenate(([state.rail], state.q))
+    tgt = np.r_[state.rail, np.radians(PACKING_DEG)]
+    robot.follow([cur, tgt], speed=speed)
+
+
+def packing_real(arm, on_feedback=None, speed_deg_s: float = 30.0):
+    """실물 PiPER 관절 6개를 PACKING_DEG 로 이동 (arm 은 이미 enable 상태여야 함)."""
+    _move_real(arm, PACKING_DEG, on_feedback, speed_deg_s, name="packing")
 
 
 # ---------- 모드별 (pack / unpack) ----------

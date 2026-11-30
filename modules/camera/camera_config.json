@@ -1,0 +1,23 @@
+{
+  "_comment": "역할별 카메라 설정. K/dist/image_size 는 tools/calibrate_intrinsics.py 가 채운다. T_cf_cam = 카메라->CF 4x4 (null: overview 는 transform.OVERVIEW_CAM_IN_CF). marker_size_m null = transform.ARUCO_BOX_SIZE_M. 테스트 시트를 볼 때는 marker_size_by_id 에 {\"0\":0.07,\"1\":0.06,\"2\":0.05,\"3\":0.045,\"4\":0.04,\"5\":0.035,\"6\":0.03,\"7\":0.025,\"8\":0.02} 를 넣는다.",
+  "marker_size_m": null,
+  "marker_size_by_id": {},
+  "roles": {
+    "wrist": {
+      "K": null,
+      "dist": null,
+      "image_size": null,
+      "hfov_deg_guess": 70.0,
+      "T_cf_cam": null,
+      "device": "USB Camera|200901010001|if00|0"
+    },
+    "overview": {
+      "K": null,
+      "dist": null,
+      "image_size": null,
+      "hfov_deg_guess": 69.0,
+      "T_cf_cam": null,
+      "device": "Intel(R) RealSense(TM) Depth Camera 435|351223023570|if03|0"
+    }
+  }
+}

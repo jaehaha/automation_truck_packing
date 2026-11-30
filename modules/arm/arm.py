@@ -9,7 +9,9 @@ Robot (manager/robot.py) 이 이 장치를 가져다 쓴다. 보간·안전 검�
 """
 from __future__ import annotations
 
+import contextlib
 import math
+import sys
 import struct
 import threading
 import time
@@ -289,13 +291,20 @@ def speed_percent_for(speed_deg_s):
 
 def run_real_skill(channel, name, on_feedback=None, speed_deg_s=30.0):
     """관절 목표 이동 스킬(skills.<name>_real)을 실물에서 실행: 모터 enable → 보간 이동 → 도착 확인."""
-    import fcntl
-
     if __package__:
         from . import skills
     else:
         import skills
     skill = getattr(skills, f"{name}_real")
+    with real_arm_session(channel, speed_deg_s) as arm:
+        skill(arm, on_feedback=on_feedback, speed_deg_s=speed_deg_s)
+
+
+@contextlib.contextmanager
+def real_arm_session(channel, speed_deg_s=30.0):
+    """다른 팔 동작과 겹치지 않게 잠근 뒤 PiPER 를 enable 해 넘겨준다. 끝나면 CAN 을 닫는다.
+    여러 스킬을 한 번의 enable 로 이어 실행할 때 (test play 등) 쓴다."""
+    import fcntl
 
     with MOTION_LOCK.open("a") as lockfile:
         try:
@@ -305,8 +314,38 @@ def run_real_skill(channel, name, on_feedback=None, speed_deg_s=30.0):
         arm = PiperArm(channel, speed_percent=speed_percent_for(speed_deg_s))
         try:
             arm.enable()
-            skill(arm, on_feedback=on_feedback, speed_deg_s=speed_deg_s)
+            yield arm
         finally:
+            arm.close()
+
+
+def run_keyboard(channel, on_feedback=None, speed_deg_s=30.0):
+    """GUI 키보드 모드: 모터 enable 후 stdin 명령으로 관절을 조작 (teleop.run). 끝나면 현재 자세 유지."""
+    import fcntl
+
+    if __package__:
+        from . import teleop
+    else:
+        import teleop
+
+    with MOTION_LOCK.open("a") as lockfile:
+        try:
+            fcntl.flock(lockfile, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise MotionFault("다른 팔 동작이 실행 중입니다.") from None
+        arm = PiperArm(channel, speed_percent=speed_percent_for(speed_deg_s))
+        try:
+            arm.enable()
+
+            def set_speed(v):
+                arm.speed_percent = speed_percent_for(v)
+
+            teleop.run(arm.read, arm.command, on_feedback, speed_deg_s, on_speed=set_speed)
+        finally:
+            try:
+                arm.hold()   # 중지·오류·종료 모두 현재 실측 자세에서 멈춤
+            except Exception as error:
+                print(f"현재 자세 유지 명령 실패: {error}", file=sys.stderr, flush=True)
             arm.close()
 
 
