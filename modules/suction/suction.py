@@ -12,7 +12,7 @@ modules/rail_suction.ino 펌웨어는 "ON" / "OFF" 명령을 직접 받는다 (�
 Python 쪽에서도 그대로 보내면 됨.
 
 호출 흐름: manager/actions.py → robot.suction.grip()/un_grip().
-접근 motion (호버 → 접촉) 은 modules/arm/skills.py 의 alignment() 가 담당.
+접근 motion 은 modules/arm/skills.py 의 alignment() 가 담당.
 """
 from __future__ import annotations
 
@@ -29,7 +29,7 @@ class Suction(ABC):
 
     # ---------- 고수준 API (actions.py 가 호출) ----------
     def grip(self) -> None:
-        """상자 집기 — ON 전송. skills.alignment() 로 상자 면 접촉 이후 호출."""
+        """상자 집기 — ON 전송. skills.alignment() 이후 호출."""
         self.on()
 
     def un_grip(self) -> None:

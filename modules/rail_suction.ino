@@ -47,8 +47,8 @@ const float HOME_MM = 0.0;
 float speedSteps = 300.0 * 2000.0 / 150.0;    // 300 mm/s (= 4000 steps/s)
 float accelSteps = 200.0 * 2000.0 / 150.0;    // 200 mm/s^2 (~2667 steps/s^2)
 
-const float MAX_SPEED = 5400.0;   // 400 mm/s * 13.333 steps/mm = 5333
-const float MAX_ACCEL = 20100.0;  // 1500 mm/s^2 (= 20000) + float 오차 여유
+// SPEED / ACCEL / RATE 상한 없음 (양수만 검사). 참고: AVR + AccelStepper 는 대략 4000~5000 steps/s
+// (약 300~375 mm/s) 이상에서 펄스를 못 따라가 실제 속도가 더 오르지 않거나 탈조할 수 있다.
 
 const float KNOB_SPEED_MM_S = 20.0;
 const float KNOB_ACCEL_MM_S2 = 75.0;
@@ -559,8 +559,8 @@ void processCommand(char* cmd) {
     knobCenter = adc;
     knobCenteredSince = knobLastSample = millis();
     knobReady = false;
-    motor.setMaxSpeed(min(KNOB_SPEED_MM_S * stepsPerMM, MAX_SPEED));
-    motor.setAcceleration(min(KNOB_ACCEL_MM_S2 * stepsPerMM, MAX_ACCEL));
+    motor.setMaxSpeed(KNOB_SPEED_MM_S * stepsPerMM);
+    motor.setAcceleration(KNOB_ACCEL_MM_S2 * stepsPerMM);
     manualMode = true;
     Serial.println(F("MODE: MANUAL"));
     return;
@@ -673,8 +673,7 @@ void processCommand(char* cmd) {
   if (strncmp_P(cmd, PSTR("RATE "), 5) == 0) {
 
     if (!readNumber(cmd + 5, value) ||
-        value < 10 ||
-        value > MAX_SPEED) {
+        value < 10) {
 
       Serial.println(F("ERROR: Invalid RATE"));
       return;
@@ -699,8 +698,7 @@ void processCommand(char* cmd) {
   if (strncmp_P(cmd, PSTR("SPEED "), 6) == 0) {
 
     if (!readNumber(cmd + 6, value) ||
-        value <= 0 ||
-        value * stepsPerMM > MAX_SPEED) {
+        value <= 0) {
 
       Serial.println(F("ERROR: Invalid SPEED"));
       return;
@@ -726,8 +724,7 @@ void processCommand(char* cmd) {
   if (strncmp_P(cmd, PSTR("ACCEL "), 6) == 0) {
 
     if (!readNumber(cmd + 6, value) ||
-        value <= 0 ||
-        value * stepsPerMM > MAX_ACCEL) {
+        value <= 0) {
 
       Serial.println(F("ERROR: Invalid ACCEL"));
       return;

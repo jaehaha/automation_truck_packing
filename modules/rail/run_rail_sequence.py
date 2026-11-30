@@ -13,23 +13,13 @@ from run_cartesian_test import MotionFault, SerialRail  # noqa: E402
 TARGETS_MM = (500, 250, 100)
 DEFAULT_SPEED_MM_S = 300.0
 DEFAULT_ACCEL_MM_S2 = 200.0
-# Match the documented rail test envelope and respect the firmware's pulse caps.
-MAX_SPEED_MM_S = 400.0
-MAX_ACCEL_MM_S2 = 1500.0
-MAX_STEPS_S = 5400.0
-MAX_STEPS_S2 = 20100.0
+# 속도·가속도 상한 없음 (펌웨어도 양수만 검사).
 
 
 def motion_profile(speed, accel, steps_per_mm):
     if not all(math.isfinite(value) and value > 0 for value in (speed, accel, steps_per_mm)):
         raise ValueError("속도, 가속도, steps/mm는 유한한 양수여야 합니다.")
-    if speed > MAX_SPEED_MM_S or accel > MAX_ACCEL_MM_S2:
-        raise ValueError("속도는 400 mm/s, 가속도는 1500 mm/s² 이하여야 합니다.")
-    # Round down so a calibrated value at the pulse limit is accepted as float32.
-    return {
-        "speed_mm_s": min(speed, math.floor(MAX_STEPS_S / steps_per_mm * 1000 - 1e-6) / 1000),
-        "accel_mm_s2": min(accel, math.floor(MAX_STEPS_S2 / steps_per_mm * 1000 - 1e-6) / 1000),
-    }
+    return {"speed_mm_s": speed, "accel_mm_s2": accel}
 
 
 def travel_seconds(distance, profile):

@@ -6,17 +6,16 @@ boxes()    -> 같은 검출 결과의 자세한 버전 [box_pose.BoxTop] (center
 
 검출·pose 추정은 전부 `aruco_utils.py` + `box_pose.locate_boxes` 를 쓴다 (도구·sim 스크립트와 같은 코드).
   - 마커 딕셔너리 DICT_5X5_50, 코너 서브픽셀 보정, SOLVEPNP_IPPE_SQUARE (위쪽 법선으로 해 선택)
-  - depth 가 있으면 (D435Camera) 거리는 depth 중앙값에서 얻는다 → 1 m 거리 RGB 만 쓸 때의 10~20 mm 오차를 줄임
   - box_pose 의 'base0' 좌표계 자리에 CF 를 넣어 쓴다 (카메라→CF extrinsic, rail_pos=0, 위쪽 = CF +z)
 
 카메라 종류:
-  RealCamera  — OpenCV VideoCapture (USB 웹캠 등). 내부 파라미터 K 를 직접 넣어야 한다.
-  D435Camera  — Intel RealSense D435 (pyrealsense2). K·왜곡은 장치에서 읽고, depth 정렬 사용 가능.
+  RealCamera  — OpenCV VideoCapture (USB 웹캠, D435 컬러 등). 내부 파라미터 K 를 직접 넣어야 한다.
   SimCamera   — MuJoCo 모델 안의 카메라 렌더링. K·extrinsic 은 모델에서 계산.
   DualCamera  — 실물 + 시뮬. frame()/markers() 는 실물 기준.
 
 extrinsic (카메라→CF 4x4):
-  - 전체뷰(가벽 위) 카메라: 고정값 `transform.OVERVIEW_CAM_IN_CF`, 또는 recalibrate_extrinsics_from_fiducials()
+  - 전체뷰(가벽 위) 카메라: `coordinates.py calibrate` 결과 (camera_config.json) → 없으면 `transform.OVERVIEW_CAM_IN_CF`.
+    recalibrate_extrinsics_from_fiducials() 로 다시 구할 수도 있다
   - 손목 카메라: 팔이 움직이므로 callable 로 넘긴다. 예) lambda: eef_pose_in_cf() @ cf.WRIST_CAM_IN_EEF
 """
 from __future__ import annotations
@@ -37,6 +36,16 @@ Extrinsic = Union[np.ndarray, Callable[[], np.ndarray]]
 UP_IN_CF = np.array([0.0, 0.0, 1.0])                     # 상자 윗면 법선 = CF +z
 
 
+def _calibrated_overview_extrinsic() -> np.ndarray | None:
+    """`coordinates.py calibrate` 가 camera_config.json 에 저장한 overview 카메라→CF (없으면 None)."""
+    import json
+    try:
+        T = json.loads((_HERE / "camera_config.json").read_text(encoding="utf-8"))["roles"]["overview"].get("T_cf_cam")
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return None if T is None else np.asarray(T, float)
+
+
 class Camera(ABC):
     @abstractmethod
     def frame(self) -> np.ndarray: ...
@@ -55,6 +64,8 @@ class _ArucoCamera(Camera):
         import aruco_utils as au
         self._au = au
         self._detector = au.make_detector()
+        if extrinsics_cam_to_cf is None:
+            extrinsics_cam_to_cf = _calibrated_overview_extrinsic()
         self.extr: Extrinsic = extrinsics_cam_to_cf if extrinsics_cam_to_cf is not None else cf.OVERVIEW_CAM_IN_CF
         self.marker_size = marker_size_m if marker_size_m is not None else cf.ARUCO_BOX_SIZE_M
         self.marker_size_by_id = dict(marker_size_by_id or {})
@@ -157,7 +168,7 @@ class SimCamera(_ArucoCamera):
 class RealCamera(_ArucoCamera):
     """실물: OpenCV VideoCapture (USB) + ArUco 검출 → Container Frame 좌표.
 
-    camera_matrix: 3x3 내부 파라미터 (체커보드/ChArUco 캘리브레이션 결과). D435 면 D435Camera 를 쓴다.
+    camera_matrix: 3x3 내부 파라미터 (체커보드 캘리브레이션 결과, D435 는 camera_config.json 의 공장값).
     extrinsics_cam_to_cf: 4x4 또는 그걸 돌려주는 callable (손목 카메라).
     """
 
@@ -170,7 +181,7 @@ class RealCamera(_ArucoCamera):
         import cv2
         if camera_matrix is None:
             raise ValueError("camera_matrix (내부 파라미터, 3x3) 필요. "
-                             "OpenCV 체커보드 캘리브레이션으로 얻는다. D435 는 D435Camera 사용.")
+                             "OpenCV 체커보드 캘리브레이션으로 얻는다.")
         self.role = role
         self.cap = cv2.VideoCapture(device)
         if not self.cap.isOpened():
@@ -187,29 +198,6 @@ class RealCamera(_ArucoCamera):
 
     def close(self):
         self.cap.release()
-
-
-class D435Camera(_ArucoCamera):
-    """Intel RealSense D435 컬러(1920×1080) + 선택적 depth. K·왜곡은 장치에서 읽는다 (realsense_io.D435)."""
-
-    def __init__(self, role: str = "overview", with_depth: bool = True,
-                 extrinsics_cam_to_cf: Extrinsic | None = None,
-                 marker_size_m: float | None = None,
-                 marker_size_by_id: dict[int, float] | None = None,
-                 width: int = 1920, height: int = 1080, fps: int = 30):
-        from realsense_io import D435
-        self.role = role
-        self.dev = D435(with_depth=with_depth, width=width, height=height, fps=fps)
-        self.K, self.dist = self.dev.K, self.dev.dist
-        self._frames = self.dev.frames()
-        self._init_aruco(extrinsics_cam_to_cf, marker_size_m, marker_size_by_id)
-
-    def _grab(self):
-        f = next(self._frames)
-        return f.color, f.depth_m
-
-    def close(self):
-        self.dev.close()
 
 
 class DualCamera(Camera):

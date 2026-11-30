@@ -42,7 +42,7 @@ RAIL_ZERO_CF_X: float = 0.040   # 가정: CF 왼쪽 프레임 안쪽면 (edge_pr
 RAIL_DIR: int = +1
 
 # ArUco — 상자 윗면 마커 한 변 (m)
-ARUCO_BOX_SIZE_M: float = 0.040
+ARUCO_BOX_SIZE_M: float = 0.070   # aruco_5x5_70mm_5x5_50.pdf (DICT_5X5_50, ID 0~24, 100% 인쇄)
 
 # ArUco — 프레임에 붙인 고정 기준 마커 (id -> CF 위치 m)
 # 전체뷰 카메라 extrinsic 자동 보정에 쓴다.

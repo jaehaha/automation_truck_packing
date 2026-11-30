@@ -134,6 +134,28 @@ def save_key(role: str, key: str) -> None:
     CONFIG_PATH.write_text(json.dumps(cfg, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
 
+def capture_size(role: str) -> tuple[int, int] | None:
+    """camera_config.json 의 roles.<role>.capture_size (없으면 None = 장치 기본 해상도)."""
+    try:
+        size = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))["roles"][role].get("capture_size")
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return (int(size[0]), int(size[1])) if size else None
+
+
+def open_capture(cv2, dev: VideoDevice, size: tuple[int, int] | None = None):
+    """V4L2 로 열고 (가능하면) 해상도를 맞춘 cv2.VideoCapture. 못 열면 None."""
+    cap = cv2.VideoCapture(dev.index, cv2.CAP_V4L2)
+    if not cap.isOpened():
+        cap.release()
+        return None
+    if size:
+        cap.set(cv2.CAP_PROP_FRAME_WIDTH, size[0])
+        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, size[1])
+    cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)   # 오래된 프레임이 쌓이지 않게
+    return cap
+
+
 if __name__ == "__main__":
     for c in list_cameras():
         print(f"{c.node:12} {c.label:20} key={c.key}")

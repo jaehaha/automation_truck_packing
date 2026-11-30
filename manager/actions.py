@@ -23,7 +23,7 @@ def packing(robot, box, table, speed: float = 0.3):
     """Packing 사이클 — 사람이 상자를 투입 위치에 둔 뒤 호출.
 
     1 approach_to_buffer   (arm)
-    2 alignment(pack)      (arm: 호버 → 접촉)
+    2 alignment(pack)      (arm: 마커가 저장해 둔 목표 모습으로 보이는 자세로)
     3 grip()               (suction)
     4 mv_pos               (arm)
     5 rail.mv(x)           (rail: box.goal_cf x 로 이동)
@@ -34,7 +34,7 @@ def packing(robot, box, table, speed: float = 0.3):
     10 table.done(box.id)  (상태 갱신)
     """
     skills.approach_to_buffer(robot, speed)
-    skills.alignment(robot, "pack")
+    skills.alignment(robot, "pack", speed)
     robot.suction.grip()
     skills.mv_pos(robot, speed)
     robot.rail.mv(float(box.goal_cf[0]))

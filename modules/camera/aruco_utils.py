@@ -1,6 +1,6 @@
 """ArUco 공통 유틸: 검출기, 화면상 크기 계산, 마커 pose 추정.
 
-sim(sim/), 실물 도구(tools/), box_pose.py, camera.py(RealCamera·D435Camera·SimCamera)가 같은 코드를 쓴다.
+box_pose.py, camera.py, preview.py, coordinates.py 가 같은 코드를 쓴다.
 """
 from __future__ import annotations
 
@@ -11,9 +11,6 @@ import numpy as np
 
 DICT_ID = cv2.aruco.DICT_5X5_50
 DICTIONARY = cv2.aruco.getPredefinedDictionary(DICT_ID)
-
-# 실물 테스트 시트(aruco_5x5_test_A4.pdf)의 ID -> 검은 테두리 한 변 길이(mm)
-SHEET_SIZES_MM = {0: 70, 1: 60, 2: 50, 3: 45, 4: 40, 5: 35, 6: 30, 7: 25, 8: 20}
 
 
 def make_detector(dictionary: cv2.aruco.Dictionary = DICTIONARY) -> cv2.aruco.ArucoDetector:
@@ -93,7 +90,7 @@ def estimate_pose(
 def draw_detections(image: np.ndarray, found: dict[int, np.ndarray]) -> np.ndarray:
     """검출 결과를 image(BGR) 위에 직접 그린다: 초록 테두리, ID, 화면상 짧은 변(px), 왼쪽 위 ID 목록.
 
-    내부 파라미터 없이도 쓸 수 있는 표시만 한다 (GUI 미리보기 등). 거리·좌표축은 tools/live_view.py.
+    내부 파라미터 없이도 쓸 수 있는 표시만 한다 (GUI 미리보기 등). 거리·좌표는 preview.py.
     """
     s = max(image.shape[:2]) / 1920.0  # 해상도에 맞춰 선·글자 크기 조절
     thick, font = max(1, round(3 * s)), 0.9 * max(s, 0.5)

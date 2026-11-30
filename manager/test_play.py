@@ -49,7 +49,7 @@ def run_sim(robot, speed: float = 0.3):
         robot.follow([cur, tgt], speed=speed)
 
     _step(1, "reset (레일 0 + mv_pos)"); skills.reset(robot, speed)
-    _step(2, "approach_to_buffer");      skills.approach_to_buffer(robot, speed)
+    _step(2, "approach_to_buffer");      skills.approach_to_buffer(robot, speed)         # 실물과 같은 고정 자세
     _step(3, "grip");                    robot.suction.grip()
     _step(4, "mv_pos");                  skills.mv_pos(robot, speed)
     _step(5, f"rail({RAIL_PLACE_MM:g})"); rail(RAIL_PLACE_MM)

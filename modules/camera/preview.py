@@ -1,7 +1,7 @@
 """GUI 미리보기용 ArUco 표시: 마커 테두리·ID + 거리 + CF 좌표 (또는 카메라 좌표).
 
 camera_config.json 의 역할(wrist / overview)별 설정을 읽는다.
-  K, dist, image_size : 내부 파라미터 (tools/calibrate_intrinsics.py 로 채운다).
+  K, dist, image_size : 내부 파라미터 (체커보드 보정 결과를 직접 넣는다. overview 는 D435 공장값).
                         없거나 해상도 비율이 다르면 hfov_deg_guess 로 K 를 추정하고 화면에 "K est" 로 표시.
   T_cf_cam            : 카메라→CF 4x4. null 이면 overview 는 transform.OVERVIEW_CAM_IN_CF 를 쓴다.
                         항등행렬(미보정 placeholder)이면 CF 대신 카메라 좌표 "cam" 으로 표시.
@@ -60,6 +60,7 @@ class PreviewAnnotator:
             T = cf.OVERVIEW_CAM_IN_CF
         self.T_cf_cam = None if T is None or np.allclose(T, np.eye(4)) else np.asarray(T, float)
         self.notes: list[str] = []      # GUI 로그로 한 번 내보낼 안내
+        self.found: dict[int, np.ndarray] = {}   # 마지막 annotate 의 {ID: 코너 픽셀 (4,2)}
 
     # ---------------------------------------------------------------- 내부 파라미터
     def _intrinsics(self, w: int, h: int):
@@ -81,7 +82,7 @@ class PreviewAnnotator:
             self.k_note = "K est"
             why = "보정값 없음" if K is None else f"보정 해상도 {size} 와 비율이 다름"
             self.notes.append(f"{self.role}: K {why} → HFOV {hfov:g}° 로 추정 (거리 부정확). "
-                              f"tools/calibrate_intrinsics.py --role {self.role} 로 보정하세요")
+                              f"camera_config.json 의 roles.{self.role} 에 K / image_size 를 넣으면 정확해진다")
         if self.T_cf_cam is None:
             self.notes.append(f"{self.role}: 카메라→CF 보정 없음 → 카메라 좌표(cam)로 표시")
 
@@ -90,7 +91,7 @@ class PreviewAnnotator:
         """frame(BGR) 위에 그리고 [{id, dist_m, xyz, frame('CF'|'cam'), yaw_deg}] 를 돌려준다."""
         h, w = frame.shape[:2]
         self._intrinsics(w, h)
-        found = au.detect(self.detector, frame)
+        found = self.found = au.detect(self.detector, frame)
         results = []
         if self.T_cf_cam is not None and found:
             calib = bp.Calibration(T_base0_cam=self.T_cf_cam, up_in_base=np.array([0.0, 0.0, 1.0]),

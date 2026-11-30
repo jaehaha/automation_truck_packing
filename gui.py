@@ -9,7 +9,7 @@
        │
        └─ 개발자 모드 ──▶ [개발자 메뉴]
                               ├─ 알고리즘 개발
-                              ├─ arm          (demo 녹화 / 함수 호출 테스트)
+                              ├─ arm          (함수 호출 테스트)
                               ├─ suction      (ON/OFF, rail 과 시리얼 연결 공유)
                               ├─ camera       (wrist + overview RGB)
                               ├─ rail         (INIT / MOVE / H / SPEED 직접 명령)
@@ -20,7 +20,10 @@
 """
 from __future__ import annotations
 
+import glob
 import math
+import itertools
+import json
 import os
 import queue
 import shlex
@@ -41,7 +44,7 @@ from modules.camera import devices as camdev
 
 ROOT = Path(__file__).resolve().parent
 IS_MAC = sys.platform == "darwin"
-ARM_MAX_SPEED_DEG_S = 100.0  # modules/arm/skills.py REAL_MAX_SPEED_DEG_S 와 같게 유지
+ARM_MAX_SPEED_DEG_S = 150.0  # modules/arm/skills.py REAL_MAX_SPEED_DEG_S 와 같게 유지
 SEQUENCE_DIR = ROOT / "manager" / "sequence"
 DEFAULT_INPUT = SEQUENCE_DIR / "input.json"
 DEFAULT_MOVES = SEQUENCE_DIR / "moves.json"
@@ -311,7 +314,7 @@ class SerialLink:
             self._stop.clear()
             threading.Thread(target=self._reader, daemon=True).start()
             self._connecting = False
-            self._log("done", f"[연결됨] {port} — 아두이노 리셋됨: 레일은 INIT 부터.\n")
+            self._log("done", f"[연결됨] {port} — 아두이노 리셋됨.\n")
             on_result(True)
 
         threading.Thread(target=worker, daemon=True).start()
@@ -328,7 +331,7 @@ class SerialLink:
 
     def send(self, cmd: str) -> bool:
         if self.ser is None:
-            self._log("warn", "먼저 '연결' 하세요.\n")
+            self._log("warn", "아두이노가 연결되지 않았습니다 · 상단 바의 Arduino 를 클릭하세요.\n")
             return False
         self._log("cmd", f"> {cmd}\n")
         try:
@@ -408,41 +411,6 @@ class Screen:
                        command=lambda: self.nav.go(back_to)).pack(side="left")
         ttk.Label(bar, text=title, font=(UI_FONT, 16, "bold")).pack(side="left", padx=20)
 
-    # ---------- 공통: 아두이노 연결 바 (LINK 공유) ----------
-    def make_conn_bar(self, parent=None):
-        cfg = ttk.LabelFrame(parent if parent is not None else self.container, text="아두이노 연결")
-        cfg.pack(fill="x", padx=10, pady=4)
-        r = ttk.Frame(cfg); r.pack(fill="x", padx=8, pady=6)
-        ttk.Label(r, text="port").pack(side="left")
-        self.port = tk.StringVar(value=LINK.port)
-        ttk.Entry(r, textvariable=self.port, width=28).pack(side="left", padx=(4, 16))
-        self.btn_conn = ttk.Button(r, width=10, command=self._toggle_conn)
-        self.btn_conn.pack(side="left", padx=4)
-        self.conn_status = tk.StringVar()
-        ttk.Label(r, textvariable=self.conn_status, foreground="#666").pack(side="left", padx=8)
-        self._refresh_conn()
-
-    def _refresh_conn(self):
-        try:
-            if LINK.connected:
-                self.btn_conn.config(text="연결 끊기", state="normal")
-                self.conn_status.set(f"연결됨: {LINK.port}")
-            else:
-                self.btn_conn.config(text="연결", state="normal")
-                self.conn_status.set("연결 안 됨")
-        except tk.TclError:
-            pass
-
-    def _toggle_conn(self):
-        if LINK.connected:
-            LINK.disconnect()
-            self._refresh_conn()
-            return
-        self.btn_conn.config(state="disabled")
-        self.conn_status.set("연결 중… (아두이노 리셋 대기 2 s)")
-        LINK.connect(self.port.get(),
-                     lambda ok: self.root.after(0, self._refresh_conn))
-
     # ---------- 공통: 로그 영역 ----------
     def make_log(self, parent=None, height=12) -> scrolledtext.ScrolledText:
         parent = parent if parent is not None else self.container
@@ -489,38 +457,347 @@ class Screen:
 
 
 class Navigator:
-    """스크린 전환 — 현재 화면 destroy 후 새 화면 build."""
+    """스크린 전환 + 상단 장치 바 (Arduino · PiPER · wrist · overview).
+
+    장치 연결은 상단 바 타일에서만 한다: 마우스를 올리면 테두리가 생기고, 클릭하면 연결,
+    다시 클릭하면 연결 끊기. 연결은 화면을 옮겨도 유지되고, 각 화면은 연결된 장치를 쓰기만 한다.
+    """
+
+    DEVICES = ("arduino", "piper", "wrist", "overview")
+    CAMERA_ROLES = ("wrist", "overview")
+    TILE_HOVER = "#3b78d8"      # 마우스를 올렸을 때 테두리 색
+    TILE_ON = "#2a7a2a"         # 연결됨 글자색
+    TILE_OFF = "#555555"
 
     def __init__(self, root: tk.Tk):
         self.root = root
         self.current: Screen | None = None
+        # PiPER CAN
         self.can_interface = "can0"
         self.can_link = PiperCanLink()
         self.can_feedback = set()
+        self._can_activation = None       # (Popen, 터미널 명령) — pkexec 로 can0 올리는 중
+        self._can_connected_at = 0.0
+        self._can_reported = {}           # 로그에 남긴 마지막 CAN 상태 (같은 줄 반복 방지)
         # 카메라는 /dev/videoN 번호가 아니라 장치 키로 고른다 (허브 리셋 후 번호가 바뀌어도 같은 카메라).
         # 마지막 선택은 modules/camera/camera_config.json 의 roles.<role>.device 에 저장된다.
         cams = camdev.list_cameras()
         self.camera_devices = {
             role: tk.StringVar(master=root, value=(camdev.saved_key(role) if camdev.saved_key(role) is not None
                                                    else camdev.default_key(role, cams)))
-            for role in ("wrist", "overview")
+            for role in self.CAMERA_ROLES
         }
         self.camera_frames = {}        # role -> 마지막 프레임 받은 시각
+        self.camera_markers = {}       # role -> ({ID: 코너 픽셀}, 영상 w, h, 시각) — ArUco 표시가 켜져 있을 때만
+        self.camera_latest = {}        # role -> (번호, RGB 프레임 또는 상태 문자열) — 화면이 그려 간다
+        self.camera_titles = {}        # role -> 패널 제목 (장치 이름 · /dev/videoN)
+        self._camera_workers = {}      # role -> (stop Event, Thread)
+        self._camera_seq = itertools.count(1)
         self._camera_list = (0.0, cams)   # (갱신 시각, 목록) — 상태바가 매 100 ms 장치를 다시 훑지 않게
-        bar = ttk.LabelFrame(root, text="장치 연결 상태")
+        # ArUco 표시 — 카메라 화면 체크박스와 연결, 캡처 스레드는 _aruco_enabled 만 읽는다
+        self.camera_aruco = tk.BooleanVar(master=root, value=True)
+        self._aruco_enabled = True
+        self.camera_aruco.trace_add("write", lambda *_: setattr(self, "_aruco_enabled",
+                                                                bool(self.camera_aruco.get())))
+
+        bar = ttk.LabelFrame(root, text="장치 연결  (클릭: 연결 / 다시 클릭: 연결 끊기)")
         bar.pack(fill="x", padx=10, pady=(6, 0))
-        self.device_labels = []
-        for column in range(4):
+        background = ttk.Style(root).lookup("TFrame", "background") or root.cget("background")
+        # 맨 왼쪽: 모두 연결 / 모두 해제 (글자는 상태에 따라 _refresh_devices 가 바꾼다)
+        self.all_button = ttk.Button(bar, text="모두 연결", width=10, command=self.toggle_all)
+        self.all_button.grid(row=0, column=0, padx=(6, 2), pady=4)
+        self.device_tiles = {}
+        for column, device in enumerate(self.DEVICES, start=1):
             bar.columnconfigure(column, weight=1, uniform="device")
-            label = ttk.Label(bar, anchor="center")
-            label.grid(row=0, column=column, sticky="ew", padx=4, pady=4)
-            self.device_labels.append(label)
+            tile = tk.Label(bar, anchor="center", cursor="hand2", background=background, pady=3,
+                            highlightthickness=2, highlightbackground=background, highlightcolor=background)
+            tile.grid(row=0, column=column, sticky="ew", padx=4, pady=4)
+            tile.bind("<Enter>", lambda _e, t=tile: t.configure(highlightbackground=self.TILE_HOVER))
+            tile.bind("<Leave>", lambda _e, t=tile, bg=background: t.configure(highlightbackground=bg))
+            tile.bind("<Button-1>", lambda _e, d=device: self.toggle_device(d))
+            self.device_tiles[device] = tile
         self._refresh_devices()
 
+    def device_on(self, device: str) -> bool:
+        """연결됐거나 연결 중인지 (클릭하면 끊기는 상태)."""
+        if device == "arduino":
+            return LINK.connected or LINK._connecting
+        if device == "piper":
+            link = self.can_link
+            return link.bus is not None or link.want_connected or self._can_activation is not None
+        return self.camera_connected(device)
+
+    def _all_targets(self):
+        """'모두' 버튼이 다루는 장치 — 카메라를 고르지 않은 역할은 뺀다."""
+        return [d for d in self.DEVICES if d not in self.CAMERA_ROLES or self.camera_devices[d].get()]
+
+    def toggle_all(self):
+        """하나라도 꺼져 있으면 꺼진 것만 모두 연결, 전부 연결돼 있으면 모두 해제."""
+        targets = self._all_targets()
+        if all(self.device_on(d) for d in targets):
+            for device in targets:
+                self.toggle_device(device)
+        else:
+            for device in targets:
+                if not self.device_on(device):
+                    self.toggle_device(device)
+
+    def _log(self, tag: str, text: str):
+        if self.current is not None:
+            self.current.log_q.put((tag, text))
+
+    # ---------- 클릭: 연결 / 연결 끊기 ----------
+    def toggle_device(self, device: str):
+        if device == "arduino":
+            self._toggle_arduino()
+        elif device == "piper":
+            self._toggle_piper()
+        else:
+            self._toggle_camera(device)
+
+    @staticmethod
+    def _arduino_port() -> str:
+        """마지막으로 쓴 포트가 있으면 그대로, 없으면 연결된 아두이노 포트를 찾는다."""
+        if Path(LINK.port).exists():
+            return LINK.port
+        patterns = ("/dev/tty.usbmodem*", "/dev/cu.usbmodem*") if IS_MAC else ("/dev/ttyACM*", "/dev/ttyUSB*")
+        for pattern in patterns:
+            found = sorted(glob.glob(pattern))
+            if found:
+                return found[0]
+        return LINK.port
+
+    def _toggle_arduino(self):
+        if LINK._connecting:
+            return
+        if LINK.connected:
+            LINK.disconnect()
+            return
+        port = self._arduino_port()
+        self._log("note", f"[Arduino] {port} 연결 중… (아두이노 리셋 대기 2 s)\n")
+        # 포트를 열면 아두이노가 리셋되어 레일 위치를 잊으므로, 연결되자마자 INIT (지금 위치 = 0 mm, 레일은 안 움직임)
+        LINK.connect(port, lambda ok: ok and LINK.send("INIT"))
+
+    def _toggle_piper(self):
+        interface, link = self.can_interface, self.can_link
+        if self._can_activation is not None:
+            return                                  # 관리자 인증 대기 중
+        if link.bus is not None or link.want_connected:
+            link.disconnect()
+            self.can_feedback.clear()
+            self._can_reported.clear()
+            self._log("note", f"[{interface}] PiPER CAN 피드백 연결을 끊었습니다.\n")
+            return
+        try:
+            self._open_can()
+        except CanInterfaceDown:
+            self._activate_can()
+        except (OSError, ImportError) as error:
+            self._log("err", f"PiPER CAN 연결 실패 · {error}\n")
+
+    def _open_can(self):
+        self.can_link.connect(self.can_interface)
+        self._can_connected_at = time.monotonic()
+        self._can_reported.clear()
+
+    def _activate_can(self):
+        interface = self.can_interface
+        pkexec, ip = shutil.which("pkexec"), shutil.which("ip")
+        command = ["ip", "link", "set", interface, "up", "type", "can", "bitrate", "1000000"]
+        if not pkexec or not ip:
+            self._log("err", f"PiPER CAN 연결 실패 · 터미널에서 {shlex.join(['sudo', *command])} "
+                             "실행 후 다시 클릭하세요.\n")
+            return
+        try:
+            process = subprocess.Popen([pkexec, ip, *command[1:]], stdout=subprocess.DEVNULL,
+                                       stderr=subprocess.PIPE, text=True)
+        except OSError as error:
+            self._log("err", f"PiPER CAN 연결 실패 · {error}\n")
+            return
+        self._can_activation = (process, command)
+        self._log("note", f"[{interface}] 비활성 상태 · 관리자 인증 후 활성화합니다.\n")
+
+    def _poll_can_activation(self):
+        process, command = self._can_activation
+        if process.poll() is None:
+            return
+        self._can_activation = None
+        _, error = process.communicate()
+        if process.returncode:
+            reason = error.strip() or f"{self.can_interface} 활성화 실패 (코드 {process.returncode})"
+            self._log("err", f"PiPER CAN 연결 실패 · {reason}\n터미널 명령 · {shlex.join(['sudo', *command])}\n")
+            return
+        try:
+            self._open_can()
+        except (OSError, ImportError) as error:
+            self._log("err", f"PiPER CAN 연결 실패 · {error}\n")
+
+    def camera_connected(self, role: str) -> bool:
+        worker = self._camera_workers.get(role)
+        return worker is not None and worker[1].is_alive()
+
+    def _camera_put(self, role, item):
+        self.camera_latest[role] = (next(self._camera_seq), item)
+
+    def _toggle_camera(self, role: str):
+        if self.camera_connected(role):
+            self._stop_camera(role)
+            self._log("note", f"[{role}] 카메라 연결을 끊었습니다.\n")
+            return
+        key = self.camera_devices[role].get()
+        if not key:
+            self._log("err", f"[{role}] 쓸 카메라를 먼저 고르세요 (Camera / 통합 제어 화면의 카메라 선택).\n")
+            return
+        other = next(r for r in self.CAMERA_ROLES if r != role)
+        if self.camera_connected(other) and self.camera_devices[other].get() == key:
+            self._log("err", f"[{role}] {other} 와 같은 카메라입니다 · 서로 다른 카메라를 고르세요.\n")
+            return
+        try:
+            import cv2
+        except ImportError as error:
+            self._log("err", f"카메라 모듈을 불러올 수 없습니다: {error}\n")
+            return
+        try:
+            camdev.save_key(role, key)          # 다음 실행 때도 같은 카메라
+        except OSError as error:
+            self._log("warn", f"카메라 선택 저장 실패: {error}\n")
+        stop = threading.Event()
+        self._camera_put(role, "연결 중…")
+        self.camera_titles.pop(role, None)
+        worker = threading.Thread(target=self._capture_camera, args=(cv2, role, key, stop), daemon=True)
+        self._camera_workers[role] = (stop, worker)
+        worker.start()
+
+    def _stop_camera(self, role: str):
+        worker = self._camera_workers.pop(role, None)
+        if worker is not None:
+            worker[0].set()
+        self.camera_frames.pop(role, None)
+        self.camera_markers.pop(role, None)
+        self.camera_titles.pop(role, None)
+        self._camera_put(role, None)
+
+    def _capture_camera(self, cv2, role, key, stop):
+        """장치 키로 카메라를 찾아 연다. 끊기면 (USB 허브 리셋 등) 놓아 주고, 다시 나타나면 자동 재연결."""
+        try:   # modules/camera/preview.py — 검출 + 거리 + CF 좌표 (설정: modules/camera/camera_config.json)
+            sys.path.insert(0, str(ROOT / "modules" / "camera"))
+            from preview import PreviewAnnotator
+            annotator = PreviewAnnotator(role)
+        except Exception as error:   # 설정 파일 오류 등 — 미리보기는 계속
+            annotator = None
+            self._log("warn", f"{role}: ArUco 표시를 켤 수 없어 영상만 표시합니다 · {error}\n")
+        name = key.split("|")[0]
+        capture, lost = None, False   # lost: 끊김을 이미 알렸는지 (같은 경고 반복 방지)
+        try:
+            while not stop.is_set():
+                dev = camdev.resolve(key)
+                if dev is not None:   # 해상도는 camera_config.json 의 roles.<role>.capture_size
+                    capture = camdev.open_capture(cv2, dev, camdev.capture_size(role))
+                if capture is None:
+                    if not lost:
+                        self._log("err", f"{role} ({name}): 영상 장치를 열 수 없습니다. "
+                                         "연결되면 자동으로 다시 엽니다.\n")
+                        self._camera_put(role, "장치 없음 · 연결 대기 중…")
+                        lost = True
+                    stop.wait(1.0)
+                    continue
+                self.camera_titles[role] = f"{role} · {dev.label} · {dev.node}"
+                opened_at, reconnected = time.monotonic(), lost
+                if lost:
+                    self._log("note", f"{role}: {dev.label} 다시 연결됨 ({dev.node})\n")
+                    lost = False
+                logged_ids, pending_ids, pending_n = None, None, 0
+                missed = 0
+                while not stop.is_set():
+                    ok, frame = capture.read()
+                    if not ok:
+                        missed += 1
+                        if missed >= 5:
+                            break
+                        stop.wait(0.1)
+                        continue
+                    missed = 0
+                    if annotator is not None and self._aruco_enabled:
+                        markers = annotator.annotate(frame)
+                        self.camera_markers[role] = (annotator.found, frame.shape[1], frame.shape[0],
+                                                     time.monotonic())
+                        while annotator.notes:
+                            self._log("warn", f"[{annotator.notes.pop(0)}]\n")
+                        # 인식된 ID 목록이 바뀌어 5 프레임 유지될 때만 로그 (깜빡임으로 로그가 넘치지 않게)
+                        ids = sorted(m["id"] for m in markers)
+                        pending_n = pending_n + 1 if ids == pending_ids else 1
+                        pending_ids = ids
+                        if pending_n == 5 and ids != logged_ids:
+                            text = ", ".join(f"ID{m['id']} {m['dist_m']:.2f}m {m['frame']}("
+                                             + ", ".join(f"{v:+.3f}" for v in m["xyz"]) + ")"
+                                             for m in sorted(markers, key=lambda m: m["id"]))
+                            self._log("note", f"[{role}] ArUco {text or '없음'}\n")
+                            logged_ids = ids
+                    else:
+                        logged_ids, pending_ids, pending_n = None, None, 0
+                        self.camera_markers.pop(role, None)
+                    self.camera_frames[role] = time.monotonic()
+                    self._camera_put(role, cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
+                capture.release()   # 끊긴 장치를 바로 놓아야 OpenCV/V4L2 오류가 반복되지 않는다
+                capture = None
+                if not stop.is_set() and reconnected and time.monotonic() - opened_at < 15:
+                    # 다시 열자마자 또 끊김 = 스트림을 여는 것 자체가 USB 리셋을 일으키는 상황.
+                    # 계속 재시도하면 같은 허브의 Arduino·CAN 까지 3초마다 끊기므로 여기서 멈춘다.
+                    self._camera_put(role, "영상 중단 · USB 연결 확인")
+                    self._log("err", f"{role} ({dev.label}): 다시 연결한 직후 또 끊겨 재연결을 중단합니다. "
+                                     "카메라를 PC USB 포트에 직접 꽂은 뒤 상단 바에서 다시 연결하세요.\n")
+                    return
+                if not stop.is_set():
+                    self._log("warn", f"{role} ({dev.node}): 영상이 끊겼습니다 (USB 연결·대역폭 확인). "
+                                      "다시 연결을 시도합니다.\n")
+                    self._camera_put(role, "연결 끊김 · 재연결 중…")
+                    lost = True
+                    stop.wait(1.0)
+        except cv2.error as error:
+            if not stop.is_set():
+                self._camera_put(role, "영상 없음 · 로그 확인")
+                self._log("err", f"{role} ({name}): {error}\n")
+        finally:
+            if capture is not None:
+                capture.release()
+
+    # ---------- 상태 표시 (100 ms 마다) ----------
     def _refresh_devices(self):
         now = time.monotonic()
-        statuses = [("Arduino", "연결 완료" if LINK.connected else "연결 안 됨", LINK.connected)]
+        if LINK.connected:
+            arduino = (f"Arduino ({Path(LINK.port).name})", "연결 완료", True)
+        else:
+            arduino = ("Arduino", "연결 중…" if LINK._connecting else "연결 안 됨", False)
+        statuses = {"arduino": arduino, "piper": self._piper_status(now)}
+
+        if now - self._camera_list[0] > 1.0:
+            self._camera_list = (now, camdev.list_cameras())
+        for role, key_var in self.camera_devices.items():
+            dev = camdev.resolve(key_var.get(), self._camera_list[1]) if key_var.get() else None
+            name = role if dev is None else f"{role} ({dev.label})"
+            if self.camera_connected(role):
+                receiving = now - self.camera_frames.get(role, 0) < 1
+                statuses[role] = (name, "영상 수신 중" if receiving else "연결 중…", receiving)
+            elif not key_var.get():
+                statuses[role] = (role, "카메라 미선택", False)
+            else:
+                statuses[role] = (name, "연결 안 됨" if dev is not None else "장치 없음", False)
+
+        for device, (name, state, connected) in statuses.items():
+            self.device_tiles[device].configure(text=f"{name} · {state}",
+                                                foreground=self.TILE_ON if connected else self.TILE_OFF)
+        all_on = all(self.device_on(d) for d in self._all_targets())
+        self.all_button.configure(text="모두 해제" if all_on else "모두 연결")
+        self._device_after = self.root.after(100, self._refresh_devices)
+
+    def _piper_status(self, now):
+        """PiPER 타일 상태 + 상태가 바뀔 때만 로그 (진단, 피드백 수신/끊김, CAN/MOVE_J 모드)."""
         name, link = self.can_interface, self.can_link
+        title = f"PiPER ({name})"
+        if self._can_activation is not None:
+            self._poll_can_activation()
+            if self._can_activation is not None:
+                return title, "활성화 중 · 관리자 인증 대기", False
         received = set()
         if link.bus is not None or link.want_connected:
             try:
@@ -529,42 +806,53 @@ class Navigator:
                 link.disconnect()
                 link.events.append(("err", f"[{name}] PiPER CAN 수신 오류 · {error}\n"))
         events, link.events = link.events, []
-        if self.current is not None:
-            for event in events:
-                self.current.log_q.put(event)
+        for event in events:
+            self._log(*event)
         self.can_feedback = received
-        connected = len(received) == len(FEEDBACK_IDS)
-        if connected:
+        if link.bus is None and not link.want_connected:
+            return title, "연결 안 됨", False
+
+        ready = len(received) == len(FEEDBACK_IDS)
+        diagnosis = link.diagnosis
+        if link.bus is None:
+            state = "자동 재연결 대기"
+        elif ready and link.mode_ready:
             state = "연결 완료"
-        elif link.bus is None and link.want_connected:
-            state = "재연결 대기"
-        elif link.bus is not None:
-            state = f"피드백 {len(received)}/{len(FEEDBACK_IDS)}"
+        elif link.mode_pending:
+            state = "CAN/MOVE_J 전환 대기"
+        elif not ready and diagnosis:
+            state = diagnosis
+        elif link.mode_error:
+            state = "CAN/MOVE_J 전환 실패"
+        elif ready:
+            state = "피드백 수신 · 모드 확인 중"
+        elif now - self._can_connected_at < 2:
+            state = "피드백 대기 중"
         else:
-            state = "연결 안 됨"
-        statuses.append((f"PiPER ({name})", state, connected))
+            state = f"피드백 {len(received)}/{len(FEEDBACK_IDS)}"
 
-        if now - self._camera_list[0] > 1.0:
-            self._camera_list = (now, camdev.list_cameras())
-        for role, key_var in self.camera_devices.items():
-            if not key_var.get():
-                statuses.append((role, "미설정", False))
-                continue
-            dev = camdev.resolve(key_var.get(), self._camera_list[1])
-            if now - self.camera_frames.get(role, 0) < 1:
-                state, detected = "영상 수신 중", True
-            elif dev is not None:
-                state, detected = "장치 감지", True
-            else:
-                state, detected = "장치 없음", False
-            statuses.append((role if dev is None else f"{role} ({dev.label})", state, detected))
-
-        for label, (name, state, connected) in zip(self.device_labels, statuses):
-            label.configure(text=f"{name} · {state}", foreground="#2a7a2a" if connected else "#555")
-        self._device_after = self.root.after(100, self._refresh_devices)
+        reported = self._can_reported
+        if diagnosis and diagnosis != reported.get("diagnosis"):
+            self._log("warn", f"[{name}] 진단 · {diagnosis}\n")
+        reported["diagnosis"] = diagnosis
+        if ready and reported.get("ready") is not True:
+            self._log("done", f"[{name}] PiPER 연결 완료 (상태·관절 피드백 확인).\n")
+        elif not ready and reported.get("ready") is True:
+            self._log("warn", f"[{name}] PiPER 피드백이 끊겼습니다.\n")
+        reported["ready"] = ready
+        mode = (("done", f"[{name}] CAN/MOVE_J 모드 확인.\n") if link.mode_ready else
+                ("err", f"[{name}] {link.mode_error}\n") if link.mode_error else None)
+        if mode is not None and mode != reported.get("mode"):
+            self._log(*mode)
+        reported["mode"] = mode
+        return title, state, ready and link.mode_ready
 
     def close_devices(self):
         self.root.after_cancel(self._device_after)
+        for role in list(self._camera_workers):
+            self._stop_camera(role)
+        if self._can_activation is not None:
+            self._can_activation[0].terminate()
         self.can_link.disconnect()
 
     def go(self, screen_cls, **kwargs):
@@ -572,6 +860,7 @@ class Navigator:
             self.current.destroy()
         self.current = screen_cls(self.root, self, **kwargs)
         self.current.build()
+        LINK.attach(self.current.log_q)   # 로그 없는 화면에서도 연결 메시지가 다음 화면 로그로 이어지게
 
 
 # ============================================================
@@ -775,7 +1064,7 @@ class DeveloperMenuScreen(Screen):
 
         items = [
             ("Algorithm Test",    AlgorithmDevScreen,  "입력 → 추론 → 완료 알림"),
-            ("Arm",             ArmDevScreen,         "demo 녹화 + 함수 호출 테스트"),
+            ("Arm",             ArmDevScreen,         "함수 호출 테스트 (sim / 실물)"),
             ("Suction",         SuctionDevScreen,     "ON / OFF 토글 테스트"),
             ("Camera",          CameraDevScreen,      "wrist + overview RGB 표시"),
             ("Rail",            RailDevScreen,        "INIT / MOVE / H / SPEED 직접 명령"),
@@ -854,7 +1143,7 @@ class AlgorithmDevScreen(Screen):
 
 
 class ArmDevScreen(Screen):
-    """arm — demo 녹화 + 함수 호출 테스트."""
+    """arm — 함수 호출 테스트 (sim / 실물)."""
 
     # 로그를 남기지 않고, 함수 호출이 오면 먼저 멈추는 배경 sim 작업
     BACKGROUND_JOBS = ("mirror", "preview")
@@ -865,7 +1154,6 @@ class ArmDevScreen(Screen):
     def build(self):
         self.root.title("개발자 — arm")
         self.header("arm", back_to=DeveloperMenuScreen)
-        self._build_can_controls(self.container)
         self._build_arm_controls(self.container)
 
         output = ttk.Frame(self.container)
@@ -883,18 +1171,6 @@ class ArmDevScreen(Screen):
         self.sim_preview.pack(fill="both", expand=True, padx=4, pady=4)
 
     def _build_arm_controls(self, parent):
-        rec = (ttk.LabelFrame(parent, text="데모 녹화 (실물 Piper CAN)"))
-        rec.pack(fill="x", padx=10, pady=4)
-        r = ttk.Frame(rec); r.pack(fill="x", padx=8, pady=6)
-        ttk.Label(r, text="name").pack(side="left")
-        self.name = tk.StringVar(value="mv_pos")
-        ttk.Combobox(r, textvariable=self.name, values=["mv_pos", "approach_to_buffer"],
-                     width=20, state="readonly").pack(side="left", padx=(4, 16))
-        ttk.Label(r, text="port (선택)").pack(side="left")
-        self.arm_port = tk.StringVar(value="")
-        ttk.Entry(r, textvariable=self.arm_port, width=24).pack(side="left", padx=(4, 16))
-        ttk.Button(r, text="● 녹화 시작", command=self._record).pack(side="left")
-
         fn = (ttk.LabelFrame(parent, text="함수 호출 테스트"))
         fn.pack(fill="x", padx=10, pady=4)
         row = ttk.Frame(fn); row.pack(fill="x", padx=8, pady=(6, 0))
@@ -904,12 +1180,14 @@ class ArmDevScreen(Screen):
                                         (row, "approach_to_buffer", "approach_to_buffer"),
                                         (row, "packing", "packing"),
                                         (row_b, "▶ test play", "test_play"),
-                                        (row_b, "alignment(pack)", "alignment_pack"),
+                                        (row_b, "align", "align"),   # 속도는 skills.ALIGN_SPEED_DEG_S 고정
                                         (row_b, "alignment(unpack)", "alignment_unpack")):
             ttk.Button(parent_row, text=label, width=18,
                        command=lambda f=func: self._call(f)).pack(side="left", padx=4, pady=2)
         ttk.Button(row_b, text="■ 중지", width=10,
                    command=self._stop_call).pack(side="left", padx=(12, 4), pady=2)
+        ttk.Button(row_b, text="모터 해제", width=10,
+                   command=self._release_motors).pack(side="left", padx=4, pady=2)
 
         # 실물 연동 체크 — 체크 해제 시 sim 만
         row2 = ttk.Frame(fn); row2.pack(fill="x", padx=8, pady=(0, 6))
@@ -924,53 +1202,9 @@ class ArmDevScreen(Screen):
                         variable=self.use_real_call).pack(side="left")
         # 팔 관절 속도 (deg/s) — 실물 mv_pos 는 그대로, sim/dual 동작은 follow 배율로 환산
         ttk.Label(row2, text="팔 속도 (deg/s)").pack(side="left", padx=(16, 4))
-        self.arm_speed = tk.StringVar(value="30.0")
+        self.arm_speed = tk.StringVar(value="100.0")
         ttk.Entry(row2, textvariable=self.arm_speed, width=6).pack(side="left")
         ttk.Label(row2, text=f"(0 < v ≤ {ARM_MAX_SPEED_DEG_S:g})").pack(side="left", padx=(4, 0))
-
-    def _build_can_controls(self, parent):
-        self._can_after = None
-        self._can_activation = None
-        self.can = tk.StringVar(value=self.nav.can_interface)
-        self.can_status = tk.StringVar(value="연결 안 됨")
-
-        frame = ttk.LabelFrame(parent, text="PiPER CAN 연결 (상태·관절 피드백)")
-        frame.pack(fill="x", padx=10, pady=4)
-        row = ttk.Frame(frame)
-        row.pack(fill="x", padx=8, pady=6)
-        ttk.Label(row, text="CAN 인터페이스").pack(side="left")
-        ttk.Label(row, textvariable=self.can, width=10).pack(side="left", padx=(4, 12))
-        self.can_connect = ttk.Button(row, text="연결", width=10, command=self._toggle_can)
-        self.can_connect.pack(side="left")
-        ttk.Button(row, text="모터 해제", width=10, command=self._release_motors).pack(side="left", padx=(6, 0))
-        ttk.Label(row, textvariable=self.can_status).pack(side="left", padx=12)
-        self._refresh_can_display()
-
-    def _refresh_can_display(self):
-        self._cancel_can_callback()
-        self._can_has_feedback = None
-        self._can_mode_report = None
-        self._can_diagnosis = None
-        self._can_connected_at = time.monotonic()
-        self._poll_can_feedback()
-
-    def _toggle_can(self):
-        interface = self.can.get()
-        link = self.nav.can_link
-        if link.bus is not None or link.want_connected:
-            self._cancel_can_callback()
-            link.disconnect()
-            self.nav.can_feedback.clear()
-            self.can_connect.config(text="연결")
-            self.can_status.set("연결 안 됨")
-            self.log_q.put(("note", f"[{interface}] PiPER CAN 피드백 연결을 끊었습니다.\n"))
-            return
-        try:
-            self._open_can(interface)
-        except CanInterfaceDown:
-            self._activate_can(interface)
-        except (OSError, ImportError) as error:
-            self._can_failed(error)
 
     def _stop_call(self):
         """실행 중인 함수 호출(sim/실물)을 중간에 멈춘다.
@@ -1047,135 +1281,12 @@ class ArmDevScreen(Screen):
             return
         self._call("power_off", force_real=True)
 
-    def _activate_can(self, interface):
-        pkexec, ip = shutil.which("pkexec"), shutil.which("ip")
-        command = ["ip", "link", "set", interface, "up", "type", "can", "bitrate", "1000000"]
-        if not pkexec or not ip:
-            self._can_failed(f"터미널에서 {shlex.join(['sudo', *command])} 실행 후 다시 연결하세요.")
-            return
-        try:
-            self._can_activation = subprocess.Popen(
-                [pkexec, ip, *command[1:]], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
-        except OSError as error:
-            self._can_failed(error)
-            return
-        self.can_connect.config(state="disabled")
-        self.can_status.set(f"{interface} 활성화 중 · 관리자 인증 대기")
-        self._can_after = self.root.after(100, self._poll_can_activation, interface, command)
-
-    def _poll_can_activation(self, interface, command):
-        self._can_after = None
-        process = self._can_activation
-        if process.poll() is None:
-            self._can_after = self.root.after(100, self._poll_can_activation, interface, command)
-            return
-        self._can_activation = None
-        _, error = process.communicate()
-        if process.returncode:
-            reason = error.strip() or f"{interface} 활성화 실패 (코드 {process.returncode})"
-            self._can_failed(f"{reason}\n터미널 명령 · {shlex.join(['sudo', *command])}")
-            return
-        try:
-            self._open_can(interface)
-        except (OSError, ImportError) as error:
-            self._can_failed(error)
-
-    def _open_can(self, interface):
-        self.nav.can_link.connect(interface)
-        self.can_connect.config(state="normal")
-        self._refresh_can_display()
-
-    def _poll_can_feedback(self):
-        self._can_after = None
-        interface = self.can.get()
-        link = self.nav.can_link
-        if link.bus is None and not link.want_connected:
-            self.can_connect.config(text="연결")
-            self.can_status.set("연결 안 됨")
-            return
-        self.can_connect.config(text="연결 끊기")   # 자동 재연결 대기 중에도 끊기로 멈출 수 있게
-        received = self.nav.can_feedback
-        ready = len(received) == len(FEEDBACK_IDS)
-        diagnosis = link.diagnosis
-        if link.bus is None:
-            self.can_status.set(f"{interface} · 자동 재연결 대기" + (f" · {diagnosis}" if diagnosis else ""))
-        elif ready and link.mode_ready:
-            self.can_status.set(f"{interface} · PiPER 연결 완료 · CAN/MOVE_J")
-        elif link.mode_pending:
-            self.can_status.set(f"{interface} · CAN/MOVE_J 전환 대기 중")
-        elif not ready and diagnosis:
-            self.can_status.set(f"{interface} · {diagnosis}")
-        elif link.mode_error:
-            self.can_status.set(f"{interface} · CAN/MOVE_J 전환 실패 · 로그 확인")
-        elif ready:
-            self.can_status.set(f"{interface} · PiPER 피드백 수신 중 · CAN/MOVE_J 상태 확인")
-        elif time.monotonic() - self._can_connected_at < 2:
-            self.can_status.set(f"{interface} · 피드백 대기 중")
-        else:
-            self.can_status.set(f"{interface} · 피드백 {len(received)}/{len(FEEDBACK_IDS)} · 원인 확인 중")
-        if diagnosis and diagnosis != self._can_diagnosis:
-            self.log_q.put(("warn", f"[{interface}] 진단 · {diagnosis}\n"))
-        self._can_diagnosis = diagnosis
-        if ready and self._can_has_feedback is not True:
-            self.log_q.put(("done", f"[{interface}] PiPER 연결 완료 (상태·관절 피드백 확인).\n"))
-        elif not ready and self._can_has_feedback is True:
-            self.log_q.put(("warn", f"[{interface}] PiPER 피드백이 끊겼습니다.\n"))
-        self._can_has_feedback = ready
-        if link.mode_ready:
-            mode_report = ("done", f"[{interface}] CAN/MOVE_J 모드 확인.\n")
-        elif link.mode_error:
-            mode_report = ("err", f"[{interface}] {link.mode_error}\n")
-        else:
-            mode_report = None
-        if mode_report is not None and mode_report != self._can_mode_report:
-            self.log_q.put(mode_report)
-        self._can_mode_report = mode_report
-        self._can_after = self.root.after(100, self._poll_can_feedback)
-
-    def _cancel_can_callback(self):
-        if self._can_after is not None:
-            self.root.after_cancel(self._can_after)
-            self._can_after = None
-        if self._can_activation is not None:
-            self._can_activation.terminate()
-            self._can_activation = None
-
-    def _can_failed(self, error):
-        self._cancel_can_callback()
-        self.can_connect.config(text="연결", state="normal")
-        self.can_status.set("CAN 연결 실패 · 로그 확인")
-        self.log_q.put(("err", f"PiPER CAN 연결 실패 · {error}\n"))
-
     def destroy(self):
-        self._cancel_can_callback()
         if self._sim_after is not None:
             self.root.after_cancel(self._sim_after)
         super().destroy()
         if self._sim_frames is not None:
             self._sim_frames.cleanup()
-
-    def _record(self):
-        cmd = [python_cmd(need_viewer=False), "manager/demos/record.py",
-               "--name", self.name.get(), "--backend", "real",
-               "--can", self.can.get()]
-        if self.arm_port.get():
-            release_link(self.log_q)
-            cmd += ["--port", self.arm_port.get()]
-        shell = f'cd {shlex.quote(str(ROOT))} && {shlex.join(cmd)}; echo; echo "[종료]"; read -n 1'
-        if IS_MAC:
-            subprocess.Popen(["osascript", "-e",
-                              'on run argv\n  tell application "Terminal"\n    activate\n'
-                              '    do script (item 1 of argv)\n  end tell\nend run', shell])
-            self.log_q.put(("note", "새 Terminal 창에서 녹화 중.\n"))
-        elif sys.platform.startswith("linux"):
-            for term in ("gnome-terminal", "konsole", "xterm"):
-                if shutil.which(term):
-                    sep = "--" if term == "gnome-terminal" else "-e"
-                    argv = [term, sep, "bash", "-c", shell]
-                    subprocess.Popen(argv)
-                    self.log_q.put(("note", f"{term} 새 창에서 녹화 중.\n"))
-                    return
-            self.log_q.put(("err", "터미널을 못 찾음.\n"))
 
     # ---------- 함수 호출 / 실물 미러링 ----------
     def _busy(self) -> bool:
@@ -1218,13 +1329,13 @@ class ArmDevScreen(Screen):
             return
         # Robot.follow 는 speed=1 일 때 0.02 s 마다 최대 0.03 rad (≈86 deg/s) 진행
         follow_speed = speed_deg_s / math.degrees(0.03 / 0.02)
-        real_skills = ("reset", "mv_pos", "approach_to_buffer", "packing", "power_off")   # PiperArm 으로 실물 구동되는 동작
+        real_skills = ("reset", "mv_pos", "approach_to_buffer", "packing", "power_off", "align")   # PiperArm 으로 실물 구동되는 동작
         if use_real and func in real_skills and self.nav.can_link.mode_pending:
             self.log_q.put(("warn", f"CAN/MOVE_J 전환 결과를 확인한 뒤 {func}를 실행하세요.\n"))
             return
         if use_real and func in ("reset", "test_play") and not LINK.connected:
             self.log_q.put(("err", f"실물 {func} 은 레일·흡착도 함께 움직입니다 · 아두이노를 먼저 연결하세요 "
-                                   "(통합 제어 / Rail 화면의 '아두이노 연결').\n"))
+                                   "(상단 바의 Arduino 클릭).\n"))
             return
         if use_real and func == "test_play" and self.nav.can_link.mode_pending:
             self.log_q.put(("warn", "CAN/MOVE_J 전환 결과를 확인한 뒤 test play 를 실행하세요.\n"))
@@ -1243,7 +1354,7 @@ class ArmDevScreen(Screen):
                     "        s.d.qpos[0] = mm / 1000.0\n"
                     "        on_step(force=True)"
                 )
-                call = (f"test_play.run_real({self.can.get().strip()!r}, on_feedback=show_joints, "
+                call = (f"test_play.run_real({self.nav.can_interface!r}, on_feedback=show_joints, "
                         f"speed_deg_s={speed_deg_s!r}, on_rail=show_rail)")
             else:
                 robot_init = "import test_play\n    robot = Robot.sim(s.m, s.d, on_step=on_step)"
@@ -1251,7 +1362,7 @@ class ArmDevScreen(Screen):
             self._start_sim_job(func, robot_init, call, mirror=use_real, stdin=use_real)
             return
         if "alignment" in func:
-            call = f'skills.alignment(robot, "{func.split("_")[1]}")'
+            call = f'skills.alignment(robot, "{func.split("_")[1]}", speed={follow_speed!r})'
         else:
             call = f"skills.{func}(robot, speed={follow_speed!r})"
         if use_real and func in real_skills:
@@ -1266,21 +1377,28 @@ class ArmDevScreen(Screen):
                 "        s.d.qpos[1:7] = np.radians(q_deg)   # 이동 루프 실측값 (미러가 최신이면 덮어씀)\n"
                 "        on_step()"
             )
-            channel = self.can.get().strip()
+            channel = self.nav.can_interface
             if func == "power_off":
                 call = f"power_off_arm({channel!r}, on_feedback=show_joints, speed_deg_s={speed_deg_s!r})"
             else:
+                if func == "align":   # skills.align_real 이 손목 카메라를 직접 연다 → GUI 미리보기를 먼저 놓는다
+                    worker = self.nav._camera_workers.get("wrist")
+                    if worker is not None:
+                        self.nav._stop_camera("wrist")
+                        worker[1].join(2.0)
+                        self.log_q.put(("note", "GUI wrist 카메라 연결을 해제하고 실행합니다.\n"))
                 call = (f"run_real_skill({channel!r}, {func!r}, on_feedback=show_joints, "
                         f"speed_deg_s={speed_deg_s!r})")
         elif use_real:
             release_link(self.log_q)
-            port = self.arm_port.get() or "/dev/ttyACM0"
+            port = self.nav._arduino_port()
             robot_init = (
                 f"robot = Robot.dual(s.m, s.d, "
-                f"arduino_port={port!r}, can={self.can.get()!r}, on_step=on_step)"
+                f"arduino_port={port!r}, can={self.nav.can_interface!r}, on_step=on_step)"
             )
         else:
-            robot_init = "robot = Robot.sim(s.m, s.d, on_step=on_step)"
+            # align / alignment 는 손목 카메라로 마커를 본다
+            robot_init = f"robot = Robot.sim(s.m, s.d, on_step=on_step, use_camera={'align' in func})"
         self._start_sim_job(func, robot_init, call, mirror=use_real)
 
     def _start_sim_job(self, kind, robot_init, call, mirror, stdin=False):
@@ -1301,7 +1419,7 @@ class ArmDevScreen(Screen):
             self.sim_preview.configure(image="", text="시뮬레이션 준비 중…")
         if not self.sim_panel.winfo_manager():   # Arm 화면은 첫 호출 때 표시, 통합 화면은 이미 배치됨
             self.sim_panel.pack(side="left", fill="both", padx=(10, 0), pady=10)
-        mirror_init = (f"from arm import JointMirror\nmirror = JointMirror({self.can.get().strip()!r})\n"
+        mirror_init = (f"from arm import JointMirror\nmirror = JointMirror({self.nav.can_interface!r})\n"
                        if mirror else "mirror = None\n")
         quiet = kind in self.BACKGROUND_JOBS
         on_stop = ("        raise\n" if quiet else
@@ -1406,7 +1524,6 @@ class SuctionDevScreen(Screen):
     def build(self):
         self.root.title("개발자 — suction")
         self.header("suction 테스트", back_to=DeveloperMenuScreen)
-        self.make_conn_bar()
         self._build_suction_controls(self.container)
         self.make_log(height=12)
 
@@ -1432,7 +1549,8 @@ class CameraDevScreen(Screen):
         info = (ttk.LabelFrame(self.container, text="설정"))
         info.pack(fill="x", padx=10, pady=4)
         self._build_camera_settings(info)
-        ttk.Label(self.container, text="역할별 카메라를 고르세요 (번호가 바뀌어도 같은 카메라를 찾습니다). 안 쓰는 카메라는 '(사용 안 함)'.",
+        ttk.Label(self.container, text="역할별 카메라를 고르세요 (번호가 바뀌어도 같은 카메라를 찾습니다). "
+                                       "연결 / 연결 끊기는 상단 바의 wrist · overview 를 클릭.",
                   foreground="#555").pack(anchor="w", padx=14, pady=4)
 
         preview = ttk.Frame(self.container)
@@ -1444,33 +1562,24 @@ class CameraDevScreen(Screen):
         self.make_log(parent=log_area, height=5)
 
     def _build_camera_settings(self, parent):
+        """카메라 선택 + ArUco 표시. 연결 / 연결 끊기는 상단 바의 wrist · overview 타일에서 한다."""
         self._preview_after = None
-        self._preview_stop = threading.Event()
-        self._preview_workers = {}
         self._preview_labels = {}
+        self._preview_shown = {}       # role -> 마지막으로 그린 camera_latest 번호
         r = ttk.Frame(parent); r.pack(fill="x", padx=8, pady=6)
         # 카메라 선택: /dev/videoN 번호 대신 장치 이름으로 고른다 (USB 리셋 후 번호가 바뀌어도 유지)
         self._camera_combos = {}
-        for role in ("wrist", "overview"):
+        for role in self.nav.CAMERA_ROLES:
             ttk.Label(r, text=role).pack(side="left")
             combo = ttk.Combobox(r, state="readonly", width=22)
             combo.pack(side="left", padx=(4, 12))
             combo.bind("<<ComboboxSelected>>", lambda _e, role=role: self._camera_selected(role))
             self._camera_combos[role] = combo
-        refresh = ttk.Button(r, text="↻", width=3, command=self._refresh_camera_choices)
-        refresh.pack(side="left", padx=(0, 12))
-        self._preview_entries = (*self._camera_combos.values(), refresh)
+        self._camera_refresh = ttk.Button(r, text="↻", width=3, command=self._refresh_camera_choices)
+        self._camera_refresh.pack(side="left", padx=(0, 12))
         self._refresh_camera_choices()
-        self._preview_start_button = ttk.Button(r, text="▶ RGB display", command=self._run)
-        self._preview_start_button.pack(side="left", padx=4)
-        self._preview_stop_button = ttk.Button(r, text="■ Stop", command=self._stop_preview,
-                                              state="disabled")
-        self._preview_stop_button.pack(side="left", padx=4)
-        # ArUco 인식 표시 — 미리보기 중에도 켜고 끌 수 있다 (캡처 스레드는 self._aruco_enabled 만 읽음)
-        self._aruco_var = tk.BooleanVar(master=self.root, value=True)
-        self._aruco_enabled = True
-        self._aruco_var.trace_add("write", lambda *_: setattr(self, "_aruco_enabled", bool(self._aruco_var.get())))
-        ttk.Checkbutton(r, text="ArUco 인식", variable=self._aruco_var).pack(side="left", padx=(12, 4))
+        # ArUco 인식 표시 — 연결 중에도 켜고 끌 수 있다 (캡처 스레드는 nav._aruco_enabled 만 읽음)
+        ttk.Checkbutton(r, text="ArUco 인식", variable=self.nav.camera_aruco).pack(side="left", padx=(12, 4))
 
     UNUSED_CAMERA = "(사용 안 함)"
 
@@ -1500,191 +1609,60 @@ class CameraDevScreen(Screen):
         self.nav.camera_devices[role].set(combo._keys.get(combo.get(), ""))
 
     def _build_camera_previews(self, preview):
-        """wrist / overview 패널을 preview 프레임 안에 좌우로 grid 배치."""
+        """wrist / overview 패널을 preview 프레임 안에 좌우로 grid 배치하고 화면 갱신을 시작."""
         preview.rowconfigure(0, weight=1)
-        for column, role in enumerate(("wrist", "overview")):
+        for column, role in enumerate(self.nav.CAMERA_ROLES):
             preview.columnconfigure(column, weight=1, uniform="camera")
             panel = ttk.LabelFrame(preview, text=role)
             panel.grid(row=0, column=column, sticky="nsew", padx=4)
-            label = ttk.Label(panel, text="대기 중")
+            label = ttk.Label(panel, text="")
             label.place(relx=0.5, rely=0.5, anchor="center")
             self._preview_labels[role] = label
-
-    def _run(self):
-        if self._preview_workers:
-            return
-        keys = {role: var.get() for role, var in self.nav.camera_devices.items()}
-        devices = {role: key for role, key in keys.items() if key}
-        if not devices:
-            self.log_q.put(("err", "카메라를 하나 이상 고르세요.\n"))
-            return
-        if len(set(devices.values())) != len(devices):
-            self.log_q.put(("err", "wrist와 overview에는 서로 다른 카메라를 고르세요.\n"))
-            return
         try:
-            import cv2
             from PIL import Image, ImageTk
         except ImportError as error:
             self.log_q.put(("err", f"카메라 미리보기 모듈을 불러올 수 없습니다: {error}\n"))
             return
-        for role, key in keys.items():   # 다음 실행 때도 같은 카메라
-            try:
-                camdev.save_key(role, key)
-            except OSError as error:
-                self.log_q.put(("warn", f"카메라 선택 저장 실패: {error}\n"))
-
-        self._preview_stop.clear()
-        self._preview_start_button.config(state="disabled")
-        self._preview_stop_button.config(state="normal")
-        for entry in self._preview_entries:
-            entry.config(state="disabled")
-        self._preview_titles = {}
-        for role, label in self._preview_labels.items():
-            label.master.config(text=role)
-            label.config(image="", text="연결 중…" if role in devices else "미사용")
-            label.image = None
-        for role, key in devices.items():
-            latest = deque(maxlen=1)
-            worker = threading.Thread(target=self._capture_preview,
-                                      args=(cv2, role, key, latest), daemon=True)
-            self._preview_workers[role] = (worker, latest)
-            worker.start()
         self._refresh_preview(Image, ImageTk)
 
-    def _capture_preview(self, cv2, role, key, latest):
-        """장치 키로 카메라를 찾아 연다. 끊기면 (USB 허브 리셋 등) 놓아 주고, 다시 나타나면 자동 재연결."""
-        stop = self._preview_stop
-        try:   # modules/camera/preview.py — 검출 + 거리 + CF 좌표 (설정: modules/camera/camera_config.json)
-            sys.path.insert(0, str(ROOT / "modules" / "camera"))
-            from preview import PreviewAnnotator
-            annotator = PreviewAnnotator(role)
-        except Exception as error:   # 설정 파일 오류 등 — 미리보기는 계속
-            annotator = None
-            self.log_q.put(("warn", f"{role}: ArUco 표시를 켤 수 없어 영상만 표시합니다 · {error}\n"))
-        name = key.split("|")[0]
-        capture, lost = None, False   # lost: 끊김을 이미 알렸는지 (같은 경고 반복 방지)
-        try:
-            while not stop.is_set():
-                dev = camdev.resolve(key)
-                if dev is not None:
-                    capture = cv2.VideoCapture(dev.index, cv2.CAP_V4L2)
-                    if not capture.isOpened():
-                        capture.release()
-                        capture = None
-                if capture is None:
-                    if not lost:
-                        self.log_q.put(("err", f"{role} ({name}): 영상 장치를 열 수 없습니다. "
-                                               "연결되면 자동으로 다시 엽니다.\n"))
-                        latest.append("장치 없음 · 연결 대기 중…")
-                        lost = True
-                    stop.wait(1.0)
-                    continue
-                self._preview_titles[role] = f"{role} · {dev.label} · {dev.node}"
-                opened_at, reconnected = time.monotonic(), lost
-                if lost:
-                    self.log_q.put(("note", f"{role}: {dev.label} 다시 연결됨 ({dev.node})\n"))
-                    lost = False
-                logged_ids, pending_ids, pending_n = None, None, 0
-                missed = 0
-                while not stop.is_set():
-                    ok, frame = capture.read()
-                    if not ok:
-                        missed += 1
-                        if missed >= 5:
-                            break
-                        stop.wait(0.1)
-                        continue
-                    missed = 0
-                    if annotator is not None and self._aruco_enabled:
-                        markers = annotator.annotate(frame)
-                        while annotator.notes:
-                            self.log_q.put(("warn", f"[{annotator.notes.pop(0)}]\n"))
-                        # 인식된 ID 목록이 바뀌어 5 프레임 유지될 때만 로그 (깜빡임으로 로그가 넘치지 않게)
-                        ids = sorted(m["id"] for m in markers)
-                        pending_n = pending_n + 1 if ids == pending_ids else 1
-                        pending_ids = ids
-                        if pending_n == 5 and ids != logged_ids:
-                            text = ", ".join(f"ID{m['id']} {m['dist_m']:.2f}m {m['frame']}("
-                                             + ", ".join(f"{v:+.3f}" for v in m["xyz"]) + ")"
-                                             for m in sorted(markers, key=lambda m: m["id"]))
-                            self.log_q.put(("note", f"[{role}] ArUco {text or '없음'}\n"))
-                            logged_ids = ids
-                    else:
-                        logged_ids, pending_ids, pending_n = None, None, 0
-                    latest.append(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
-                capture.release()   # 끊긴 장치를 바로 놓아야 OpenCV/V4L2 오류가 반복되지 않는다
-                capture = None
-                if not stop.is_set() and reconnected and time.monotonic() - opened_at < 15:
-                    # 다시 열자마자 또 끊김 = 스트림을 여는 것 자체가 USB 리셋을 일으키는 상황.
-                    # 계속 재시도하면 같은 허브의 Arduino·CAN 까지 3초마다 끊기므로 여기서 멈춘다.
-                    latest.append("영상 중단 · USB 연결 확인")
-                    self.log_q.put(("err", f"{role} ({dev.label}): 다시 연결한 직후 또 끊겨 재연결을 중단합니다. "
-                                           "카메라를 PC USB 포트에 직접 꽂은 뒤 Stop → ▶ 로 다시 시작하세요.\n"))
-                    return
-                if not stop.is_set():
-                    self.log_q.put(("warn", f"{role} ({dev.node}): 영상이 끊겼습니다 (USB 연결·대역폭 확인). "
-                                            "다시 연결을 시도합니다.\n"))
-                    latest.append("연결 끊김 · 재연결 중…")
-                    lost = True
-                    stop.wait(1.0)
-        except cv2.error as error:
-            if not stop.is_set():
-                latest.append("영상 없음 · 로그 확인")
-                self.log_q.put(("err", f"{role} ({name}): {error}\n"))
-        finally:
-            if capture is not None:
-                capture.release()
-
     def _refresh_preview(self, Image, ImageTk):
+        """Navigator 가 받은 최신 프레임을 그린다 (카메라 연결은 상단 바가 관리)."""
         self._preview_after = None
-        workers_active = any(worker.is_alive() for worker, _ in self._preview_workers.values())
-        if not self._preview_stop.is_set():
-            for role, (_, latest) in self._preview_workers.items():
-                label = self._preview_labels[role]
-                title = self._preview_titles.get(role)
-                if title and label.master.cget("text") != title:
-                    label.master.config(text=title)
-                width = label.master.winfo_width() - 12
-                height = label.master.winfo_height() - 30
-                if width <= 0 or height <= 0:
-                    continue
-                try:
-                    frame = latest.popleft()
-                except IndexError:
-                    continue
-                if isinstance(frame, str):
-                    self.nav.camera_frames.pop(role, None)
-                    label.config(image="", text=frame)
-                    label.image = None
-                else:
-                    self.nav.camera_frames[role] = time.monotonic()
-                    image = Image.fromarray(frame)
-                    scale = min(width / image.width, height / image.height)   # 작은 영상도 패널에 맞게 키운다
-                    image = image.resize((max(1, int(image.width * scale)), max(1, int(image.height * scale))))
-                    label.image = ImageTk.PhotoImage(image, master=label)
-                    label.config(image=label.image, text="")
-
-        if workers_active:
-            self._preview_after = self.root.after(33, self._refresh_preview, Image, ImageTk)
-        else:
-            self._preview_workers.clear()
-            self._preview_start_button.config(state="normal")
-            self._preview_stop_button.config(state="disabled")
-            for entry in self._preview_entries:
-                entry.config(state="readonly" if isinstance(entry, ttk.Combobox) else "normal")
-
-    def _stop_preview(self):
-        self._preview_stop.set()
-        self.nav.camera_frames.clear()
-        self._preview_stop_button.config(state="disabled")
         for role, label in self._preview_labels.items():
-            label.master.config(text=role)
-            label.config(image="", text="대기 중")
-            label.image = None
+            connected = self.nav.camera_connected(role)
+            combo = self._camera_combos.get(role)
+            if combo is not None:   # 연결 중에는 다른 카메라로 못 바꾸게
+                combo.configure(state="disabled" if connected else "readonly")
+            title = self.nav.camera_titles.get(role, role) if connected else role
+            if label.master.cget("text") != title:
+                label.master.config(text=title)
+            if not connected:
+                if self._preview_shown.get(role) != "off":
+                    label.config(image="", text="연결 안 됨 · 상단 바에서 클릭해 연결")
+                    label.image = None
+                    self._preview_shown[role] = "off"
+                continue
+            seq, item = self.nav.camera_latest.get(role, (0, None))
+            if seq == self._preview_shown.get(role):
+                continue
+            width = label.master.winfo_width() - 12
+            height = label.master.winfo_height() - 30
+            if width <= 0 or height <= 0:
+                continue
+            self._preview_shown[role] = seq
+            if item is None or isinstance(item, str):
+                label.config(image="", text=item or "")
+                label.image = None
+            else:
+                image = Image.fromarray(item)
+                scale = min(width / image.width, height / image.height)   # 작은 영상도 패널에 맞게 키운다
+                image = image.resize((max(1, int(image.width * scale)), max(1, int(image.height * scale))))
+                label.image = ImageTk.PhotoImage(image, master=label)
+                label.config(image=label.image, text="")
+        self._preview_after = self.root.after(33, self._refresh_preview, Image, ImageTk)
 
     def destroy(self):
-        self._preview_stop.set()
-        self.nav.camera_frames.clear()
+        # 카메라 연결은 그대로 둔다 (상단 바가 관리) — 화면 갱신만 멈춘다
         if self._preview_after is not None:
             self.root.after_cancel(self._preview_after)
         super().destroy()
@@ -1693,13 +1671,10 @@ class CameraDevScreen(Screen):
 class RailDevScreen(Screen):
     """rail 개발 — 아두이노에 직접 INIT / MOVE / H / SPEED / ACCEL. 연결은 LINK (Suction 화면과 공유)."""
 
-    SPEED_MAX_MM_S = 400.0      # 펌웨어: SPEED * stepsPerMM(2000/150) <= MAX_SPEED(5400)
-    ACCEL_MAX_MM_S2 = 1500.0    # 펌웨어: ACCEL * stepsPerMM <= MAX_ACCEL(20000)
 
     def build(self):
         self.root.title("개발자 — rail")
         self.header("rail 테스트", back_to=DeveloperMenuScreen)
-        self.make_conn_bar()
         self._build_rail_controls(self.container)
 
         tests = (ttk.LabelFrame(self.container, text="테스트 (test.py rail 전체)"))
@@ -1735,7 +1710,7 @@ class RailDevScreen(Screen):
         e_move.bind("<Return>", lambda _e: self._move())
         ttk.Button(r2, text="MOVE", width=10, command=self._move).pack(side="left", padx=(0, 24))
 
-        ttk.Label(r2, text=f"SPEED (mm/s, ~{self.SPEED_MAX_MM_S:.0f})").pack(side="left")
+        ttk.Label(r2, text="SPEED (mm/s)").pack(side="left")
         self.speed_mm = tk.StringVar(value="300")
         e_speed = ttk.Entry(r2, textvariable=self.speed_mm, width=10)
         e_speed.pack(side="left", padx=(4, 4))
@@ -1743,7 +1718,7 @@ class RailDevScreen(Screen):
         ttk.Button(r2, text="SPEED 설정", width=12, command=self._speed).pack(side="left")
 
         r3 = ttk.Frame(ctl); r3.pack(fill="x", padx=8, pady=6)
-        ttk.Label(r3, text=f"ACCEL (mm/s², ~{self.ACCEL_MAX_MM_S2:.0f})").pack(side="left")
+        ttk.Label(r3, text="ACCEL (mm/s²)").pack(side="left")
         self.accel_mm = tk.StringVar(value="200")
         e_accel = ttk.Entry(r3, textvariable=self.accel_mm, width=10)
         e_accel.pack(side="left", padx=(4, 4))
@@ -1790,24 +1765,23 @@ class RailDevScreen(Screen):
 
     def _speed(self):
         v = self._parse(self.speed_mm.get())
-        if v is None or not (0.0 < v <= self.SPEED_MAX_MM_S):
-            self.log_q.put(("err", f"SPEED 값은 0 < v <= {self.SPEED_MAX_MM_S:.0f} mm/s: "
+        if v is None or not (math.isfinite(v) and v > 0):
+            self.log_q.put(("err", f"SPEED 값은 0 보다 큰 숫자 (mm/s): "
                                    f"{self.speed_mm.get()!r}\n"))
             return
         self._send(f"SPEED {v:g}")
 
     def _accel(self):
         v = self._parse(self.accel_mm.get())
-        if v is None or not (0.0 < v <= self.ACCEL_MAX_MM_S2):
-            self.log_q.put(("err", f"ACCEL 값은 0 < v <= {self.ACCEL_MAX_MM_S2:.0f} mm/s²: "
+        if v is None or not (math.isfinite(v) and v > 0):
+            self.log_q.put(("err", f"ACCEL 값은 0 보다 큰 숫자 (mm/s²): "
                                    f"{self.accel_mm.get()!r}\n"))
             return
         self._send(f"ACCEL {v:g}")
 
     def _full(self):
         release_link(self.log_q)
-        self._refresh_conn()
-        argv = [sys.executable, "test.py", "rail", "--port", self.port.get()]
+        argv = [sys.executable, "test.py", "rail", "--port", self.nav._arduino_port()]
         self.runner.start(argv)
 
 
@@ -1855,10 +1829,6 @@ class IntegratedDevScreen(ArmDevScreen, CameraDevScreen, RailDevScreen, SuctionD
 
         controls = ttk.Frame(bottom)
         controls.grid(row=0, column=0, sticky="nsew")
-        conn = ttk.Frame(controls)
-        conn.pack(fill="x")
-        self.make_conn_bar(conn)
-        self._build_can_controls(conn)
 
         tabs = ttk.Notebook(controls)
         tabs.pack(fill="both", expand=True, padx=10, pady=4)
@@ -1880,7 +1850,11 @@ class IntegratedDevScreen(ArmDevScreen, CameraDevScreen, RailDevScreen, SuctionD
     KB_STEPS_DEG = (0.1, 0.5, 1.0, 2.0, 5.0)
     KB_HELP = ("1~6 관절 선택 · ←/→ 선택 관절 감소/증가 (움직이는 중 반대 키 = 정지) · [ / ] step 감소/증가 · "
                "0 모든 관절 0° · ↑/↓ 레일 +/− (Ctrl+↑/↓ 는 작은 step, 이동 중 반대 키 = 정지, INIT 불필요) · "
-               "p 레일 목표 위치로 · o 레일 원점(0 mm)으로 한 번에 이동 · q 흡착 ON/OFF · Esc 전체 정지")
+               "p 레일 목표 위치로 · o 레일 원점(0 mm)으로 한 번에 이동 · q 흡착 ON/OFF · Esc 전체 정지 · "
+               "Enter 현재 관절값(actual)을 modules/arm/storage.json 에 한 행 추가 · "
+               "Shift 지금 wrist 카메라에 보이는 마커를 align 목표로 저장 (실물 모드, modules/camera/target_marker.json)")
+    KB_TARGET_MARKER = ROOT / "modules" / "camera" / "target_marker.json"   # skills.TARGET_MARKER 와 같은 파일
+    KB_STORAGE = ROOT / "modules" / "arm" / "storage.json"   # [[j1..j6 deg], ...] — Enter 를 누른 순서대로
 
     def _build_keyboard_controls(self, parent):
         self._kb_active = False
@@ -1890,6 +1864,7 @@ class IntegratedDevScreen(ArmDevScreen, CameraDevScreen, RailDevScreen, SuctionD
         self._kb_rail_since = 0.0
         self._kb_rail_mm = None        # 아두이노 "POSITION: x mm" 응답으로 갱신 (None = 모름 / INIT 전)
         self._kb_suction = None        # 아두이노 응답으로 갱신 (None = 모름)
+        self._kb_actual = None         # 마지막 "[KB] actual=" 관절 실측값 [deg] (None = 아직 못 받음)
         self.kb_status = tk.StringVar()
         self.kb_joints = tk.StringVar(value="goal  -\nactual -")
 
@@ -1959,7 +1934,7 @@ class IntegratedDevScreen(ArmDevScreen, CameraDevScreen, RailDevScreen, SuctionD
                 "        s.d.qpos[1:7] = np.radians(q_deg)\n"
                 "        on_step()"
             )
-            call = f"run_keyboard({self.can.get().strip()!r}, on_feedback=show_joints, speed_deg_s={speed!r})"
+            call = f"run_keyboard({self.nav.can_interface!r}, on_feedback=show_joints, speed_deg_s={speed!r})"
         else:
             robot_init = (
                 "import teleop\n"
@@ -1974,6 +1949,8 @@ class IntegratedDevScreen(ArmDevScreen, CameraDevScreen, RailDevScreen, SuctionD
         if not self.runner.is_running():
             return
         self._kb_active = True
+        self._kb_real = use_real
+        self._kb_actual = None
         self.kb_button.config(text="키보드 모드 종료")
         self.root.bind_all("<KeyPress>", self._on_kb_key)
         self.kb_pad.focus_set()
@@ -2037,6 +2014,10 @@ class IntegratedDevScreen(ArmDevScreen, CameraDevScreen, RailDevScreen, SuctionD
             self._kb_rail_goto()
         elif key in ("o", "O"):
             self._kb_rail_goto(0.0)
+        elif key in ("Return", "KP_Enter"):
+            self._kb_save_pose()
+        elif key in ("Shift_L", "Shift_R"):
+            self._kb_save_target_marker()
         elif key == "Escape":
             self.runner.send_line("HOLD")
             if LINK.connected and self._kb_rail_dir:
@@ -2046,11 +2027,57 @@ class IntegratedDevScreen(ArmDevScreen, CameraDevScreen, RailDevScreen, SuctionD
         self._kb_update_status()
         return "break"      # 노트북 탭 전환 등 기본 키 동작 막기
 
+    def _kb_save_pose(self):
+        """Enter: 현재 관절 실측값을 storage.json 끝에 한 행 추가 (자세 시퀀스 기록용)."""
+        if self._kb_actual is None:
+            self.log_q.put(("warn", "[키보드] 아직 관절값을 받지 못했습니다 · 잠시 뒤 다시 누르세요.\n"))
+            return
+        path = self.KB_STORAGE
+        try:
+            rows = json.loads(path.read_text(encoding="utf-8")) if path.exists() else []
+            if not isinstance(rows, list):
+                raise ValueError("최상위가 배열이 아님")
+            rows.append(list(self._kb_actual))
+            # 한 행 = 한 줄 (사람이 읽고 고치기 쉽게)
+            path.write_text("[\n" + ",\n".join(" " + json.dumps(row) for row in rows) + "\n]\n",
+                            encoding="utf-8")
+        except (OSError, ValueError) as error:
+            self.log_q.put(("err", f"[키보드] {path.name} 저장 실패 · {error}\n"))
+            return
+        text = " ".join(f"{v:7.1f}" for v in self._kb_actual)
+        self.log_q.put(("done", f"[키보드] 저장 #{len(rows)} → {path.name}: {text}\n"))
+
+    def _kb_save_target_marker(self):
+        """Shift: 지금 wrist 카메라에 보이는 마커 (코너 픽셀) 와 관절 실측값을 align 목표로 저장 (덮어씀)."""
+        if not self._kb_real:   # 시뮬 관절각과 실물 카메라 영상은 짝이 안 맞는다
+            self.log_q.put(("warn", "[키보드] 목표 마커 저장은 실물 모드에서만 됩니다.\n"))
+            return
+        if self._kb_actual is None:
+            self.log_q.put(("warn", "[키보드] 아직 관절값을 받지 못했습니다 · 잠시 뒤 다시 누르세요.\n"))
+            return
+        found, w, h, seen = self.nav.camera_markers.get("wrist", ({}, 0, 0, 0.0))
+        if not found or time.monotonic() - seen > 0.5:
+            self.log_q.put(("warn", "[키보드] wrist 카메라에 마커가 안 보여 저장하지 않았습니다 "
+                                    "(wrist 연결 · ArUco 표시 켜기 · 마커가 화면에 있는지 확인).\n"))
+            return
+        # 화면에서 가장 크게 보이는 마커 하나
+        marker_id, corners = max(found.items(), key=lambda kv: math.dist(kv[1][0], kv[1][2]))
+        path = self.KB_TARGET_MARKER
+        try:
+            path.write_text(json.dumps({"id": marker_id, "corners_px": corners.round(2).tolist(),
+                                        "image_size": [w, h], "q_deg": list(self._kb_actual)}, indent=1) + "\n",
+                            encoding="utf-8")
+        except OSError as error:
+            self.log_q.put(("err", f"[키보드] {path.name} 저장 실패 · {error}\n"))
+            return
+        self.log_q.put(("done", f"[키보드] 목표 마커 저장 → {path.name}: ID{marker_id} · {w}x{h} · "
+                                f"대각선 {math.dist(corners[0], corners[2]):.0f}px\n"))
+
     def _kb_rail(self, direction, fine=False):
         """레일 이동. INIT 으로 위치를 알면 Rail 탭 MOVE 처럼 'MOVE 현재±step' (0~1000 mm 로 제한).
         위치를 모르면(INIT 전) 펌웨어 JOG 상대 이동 — JOG 가 들어간 펌웨어를 올린 경우에만 동작."""
         if not LINK.connected:
-            self.log_q.put(("warn", "[키보드] 레일: 아두이노를 먼저 연결하세요.\n"))
+            self.log_q.put(("warn", "[키보드] 레일: 아두이노를 먼저 연결하세요 (상단 바의 Arduino 클릭).\n"))
             return
         # 응답(DONE 등)을 놓쳤을 때 영원히 막히지 않도록 15 s 뒤엔 정지로 간주
         if self._kb_rail_dir and time.monotonic() - self._kb_rail_since > 15:
@@ -2087,7 +2114,7 @@ class IntegratedDevScreen(ArmDevScreen, CameraDevScreen, RailDevScreen, SuctionD
     def _kb_rail_goto(self, target=None):
         """p: 레일을 목표 위치(기본 600 mm)로, o: 원점(0 mm)으로 한 번에 이동 — Rail 탭 MOVE 와 같음."""
         if not LINK.connected:
-            self.log_q.put(("warn", "[키보드] 레일: 아두이노를 먼저 연결하세요.\n"))
+            self.log_q.put(("warn", "[키보드] 레일: 아두이노를 먼저 연결하세요 (상단 바의 Arduino 클릭).\n"))
             return
         if self._kb_rail_dir and time.monotonic() - self._kb_rail_since <= 15:
             LINK.send("STOP")         # 이동 중에 누르면 정지 (다시 누르면 출발)
@@ -2113,7 +2140,7 @@ class IntegratedDevScreen(ArmDevScreen, CameraDevScreen, RailDevScreen, SuctionD
 
     def _kb_toggle_suction(self):
         if not LINK.connected:
-            self.log_q.put(("warn", "[키보드] 흡착: 아두이노를 먼저 연결하세요.\n"))
+            self.log_q.put(("warn", "[키보드] 흡착: 아두이노를 먼저 연결하세요 (상단 바의 Arduino 클릭).\n"))
             return
         LINK.send("OFF" if self._kb_suction else "ON")
 
@@ -2123,6 +2150,7 @@ class IntegratedDevScreen(ArmDevScreen, CameraDevScreen, RailDevScreen, SuctionD
             try:
                 goal, actual = (part.split("=", 1)[1] for part in line[5:].split())
                 fmt = lambda values: " ".join(f"{float(v):7.1f}" for v in values.split(","))
+                self._kb_actual = [float(v) for v in actual.split(",")]
                 self.kb_joints.set(f"goal   {fmt(goal)}\nactual {fmt(actual)}")
             except (ValueError, tk.TclError):
                 pass

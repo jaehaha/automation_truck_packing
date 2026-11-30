@@ -21,5 +21,3 @@ dependencies:
       # 아두이노 시리얼 (RealRail, RealSuction) + ArUco 비전 (RealCamera)
       - pyserial
       - opencv-contrib-python
-      # RealSense D435 (D435Camera, modules/camera/tools)
-      - pyrealsense2
