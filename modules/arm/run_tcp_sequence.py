@@ -13,8 +13,9 @@ from time import perf_counter, sleep
 
 import numpy as np
 
+from arm import MOTION_LOCK, MotionFault, PiperArm
 from plan_tcp_sequence import PlanningError, RAIL_ACCEL, RAIL_CAP, SequencePlanner
-from run_cartesian_test import MotionFault, PiperArm, SerialRail, execute_guarded
+from run_cartesian_test import SerialRail, execute_guarded
 
 ROOT = Path(__file__).resolve().parents[2]
 DIRECTIONS = {"수평": "horizontal", "수직": "vertical", "horizontal": "horizontal", "vertical": "vertical"}
@@ -45,7 +46,7 @@ def snapshot_state(path):
 
 
 def connect(args, stack):
-    lockfile = stack.enter_context(open("/tmp/manibox_cartesian_test.lock", "w"))
+    lockfile = stack.enter_context(MOTION_LOCK.open("w"))
     fcntl.flock(lockfile, fcntl.LOCK_EX | fcntl.LOCK_NB)
     arm = PiperArm(args.can)
     stack.callback(arm.close)

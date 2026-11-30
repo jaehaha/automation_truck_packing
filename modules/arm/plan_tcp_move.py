@@ -97,7 +97,7 @@ def main():
     args = parser.parse_args()
     joints = args.joints_deg
     if args.read_current_arm:
-        from run_cartesian_test import MotionFault, PiperArm
+        from arm import MotionFault, PiperArm
 
         try:
             arm = PiperArm(args.can)

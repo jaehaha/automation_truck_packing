@@ -15,7 +15,6 @@ import math
 import os
 from pathlib import Path
 import re
-import struct
 import stat
 import sys
 import threading
@@ -25,17 +24,14 @@ from zoneinfo import ZoneInfo
 
 import numpy as np
 
+from arm import MOTION_LOCK, MotionFault, PiperArm, joint_frames
 from cartesian_test_motion import Motion, rail_time, retime_plan, reverse_plan
-from plan_cartesian_test import JOINT_HI, JOINT_LO, Planner
+from plan_cartesian_test import Planner
 from plan_tcp_move import FLOOR_CLEARANCE_M, JOINT_SPEED_DEG_S, TCP_SPEED_MM_S
 from manibox_fk import forward_kinematics, load_config
 
 ROOT = Path(__file__).resolve().parents[2]
 SETTINGS = ROOT / "pipeline/settings"
-
-
-class MotionFault(RuntimeError):
-    pass
 
 
 def serial_owners(port, proc_root=Path("/proc")):
@@ -72,112 +68,6 @@ def require_serial_available(port):
     if owners:
         raise MotionFault(f"시리얼 포트 {port} 사용 중: {', '.join(owners)}. "
                           "GUI의 '연결 끊기' 또는 다른 프로그램의 포트 연결을 종료한 뒤 다시 실행하세요.")
-
-
-def joint_frames(q_deg):
-    q = np.asarray(q_deg, dtype=float)
-    if q.shape != (6,) or not np.isfinite(q).all():
-        raise MotionFault("Invalid joint command")
-    if np.any(np.radians(q) < JOINT_LO - 1e-6) or np.any(np.radians(q) > JOINT_HI + 1e-6):
-        raise MotionFault("Joint command outside reference model limits")
-    units = np.rint(q * 1000).astype(int)
-    return [(0x155 + i, struct.pack(">ii", int(units[2*i]), int(units[2*i+1]))) for i in range(3)]
-
-
-class PiperArm:
-    """V2 wire format verified against installed piper_sdk 0.6.2.
-
-    One SocketCAN socket receives feedback and sends commands. Received local
-    commands from another socket are treated as conflicting control ownership.
-    """
-    def __init__(self, channel, speed_percent=20):
-        import can
-        self.can = can
-        self.bus = can.Bus(interface="socketcan", channel=channel, receive_own_messages=False)
-        self.frames = {}
-        self.lock = threading.Lock()
-        self.done = threading.Event()
-        self.error = None
-        self.foreign = False
-        self.last_q = None
-        self.speed_percent = speed_percent
-        self.last_mode = -math.inf
-        self.thread = threading.Thread(target=self._receive, daemon=True)
-        self.thread.start()
-
-    def _receive(self):
-        try:
-            while not self.done.is_set():
-                msg = self.bus.recv(.03)
-                if msg is not None:
-                    with self.lock:
-                        if msg.arbitration_id in (0x151, 0x155, 0x156, 0x157):
-                            self.foreign = True
-                        age = max(0.0, time.time() - msg.timestamp) if msg.timestamp > 0 else 0.0
-                        self.frames[msg.arbitration_id] = (time.monotonic() - age, bytes(msg.data))
-        except Exception as error:
-            self.error = error
-
-    def read(self):
-        if self.error:
-            raise MotionFault(f"CAN receive failed: {self.error}")
-        with self.lock:
-            frames, foreign = dict(self.frames), self.foreign
-        if foreign:
-            raise MotionFault("Another CAN controller is sending joint/mode commands")
-        now = time.monotonic()
-        for ident in (0x2A1, 0x2A5, 0x2A6, 0x2A7):
-            if ident not in frames or now - frames[ident][0] > .25 or len(frames[ident][1]) != 8:
-                raise MotionFault(f"Missing/stale CAN frame {ident:#x}")
-        joint_times = [frames[ident][0] for ident in (0x2A5, 0x2A6, 0x2A7)]
-        if max(joint_times) - min(joint_times) > .05:
-            raise MotionFault("Joint-pair feedback timestamps are not synchronized")
-        status = frames[0x2A1][1]
-        if status[0] != 1 or status[1] != 0 or status[2] != 1 or int.from_bytes(status[6:8], "big") != 0:
-            raise MotionFault(f"Arm must already be CAN/MOVE_J, fault-free: {status.hex()}")
-        for ident in range(0x261, 0x267):
-            if ident not in frames or now - frames[ident][0] > .7 or len(frames[ident][1]) != 8:
-                raise MotionFault(f"Missing/stale motor status {ident:#x}")
-            if frames[ident][1][5] != 0x40:  # Enabled; no other FOC fault bits.
-                raise MotionFault(f"Motor not enabled or faulted: {ident:#x}, {frames[ident][1].hex()}")
-        q = np.array([value / 1000 for ident in (0x2A5, 0x2A6, 0x2A7)
-                      for value in struct.unpack(">ii", frames[ident][1])])
-        self.last_q = q.copy()
-        return q
-
-    def ready(self, timeout=2):
-        until = time.monotonic() + timeout
-        while True:
-            try:
-                q = self.read()
-                time.sleep(.2)
-                if np.max(np.abs(self.read() - q)) > .1:
-                    raise MotionFault("Arm is not stationary")
-                return q
-            except MotionFault:
-                if time.monotonic() >= until:
-                    raise
-                time.sleep(.03)
-
-    def command(self, q):
-        for ident, payload in joint_frames(q):
-            self.bus.send(self.can.Message(arbitration_id=ident, data=payload, is_extended_id=False), timeout=.03)
-        if time.monotonic() - self.last_mode > .1:
-            # Same values/packing as MotionCtrl_2(0x01, MOVE_J, pct, 0x00).
-            payload = bytes([1, 1, self.speed_percent, 0, 0, 0, 0, 0])
-            self.bus.send(self.can.Message(arbitration_id=0x151, data=payload, is_extended_id=False), timeout=.03)
-            self.last_mode = time.monotonic()
-
-    def hold(self):
-        # Never override teaching/emergency/fault mode or command stale angles.
-        q = self.read()
-        for ident, payload in joint_frames(q):
-            self.bus.send(self.can.Message(arbitration_id=ident, data=payload, is_extended_id=False), timeout=.03)
-
-    def close(self):
-        self.done.set()
-        self.thread.join(.15)
-        self.bus.shutdown()
 
 
 class SerialRail:
@@ -558,7 +448,7 @@ def main():
         return
     # This lock also protects preflight port ownership. Other applications must
     # not share the CAN controller or the Arduino serial port during a test.
-    lockfile = open("/tmp/manibox_cartesian_test.lock", "w")
+    lockfile = MOTION_LOCK.open("w")
     fcntl.flock(lockfile, fcntl.LOCK_EX | fcntl.LOCK_NB)
     arm = rail = None
     try:

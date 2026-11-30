@@ -217,14 +217,16 @@
                     <geom class="arm" mesh="flange" mass="0.04" rgba="0.2 0.2 0.22 1"/>
                     <geom class="arm" mesh="gripper_body" pos="0 0 0.0045" mass="0.35" rgba="0.2 0.2 0.22 1"/>
                     <!-- 직접 설계한 공구: A_clamp_cap + C_camera + B_5.5cm(길이 55mm 홀더) 를 조립한 한 덩어리(scripts/build_tool.py). 메시가 link6 좌표로 저장돼 있어 pos 가 필요 없다. -->
-                    <geom class="arm" mesh="suction_tool" mass="0.11" rgba="0.95 0.5 0.2 1"/>
+                    <!-- 공구(카메라 받침 포함)를 공구 축(link6 z) 기준 180° 회전해 장착: quat="0 0 0 1". 카메라 받침이 -x → +x 쪽. -->
+                    <geom class="arm" mesh="suction_tool" quat="0 0 0 1" mass="0.11" rgba="0.95 0.5 0.2 1"/>
                     <!-- 흡착컵: 공구 끝면(z=0.1225)에 다는 벨로즈 흡착컵(Schmalz, 지름 약 20mm). 길이 25mm 는 가정값이라 실물에 맞춰 고칠 것.
                          컵 길이를 바꾸면 size 의 두 번째 값(길이의 절반), pos 의 z, 아래 tcp 의 z 를 같이 바꾼다. -->
                     <geom name="suction_cup" class="arm" type="cylinder" pos="0 0 0.1350" size="0.010 0.0125" mass="0.01" rgba="0.35 0.80 0.50 1"/>
                     <!-- tcp: 흡착컵 끝면 중심. 상자에 닿는 점이다. -->
                     <site name="tcp" pos="0 0 0.1475" size="0.006" rgba="1 0.2 0.2 0.6" group="4"/>
-                    <!-- wrist: C_camera 받침의 카메라 자리(축에서 56.5mm). 공구 끝 방향(+z)을 본다. -->
-                    <camera name="wrist" pos="-0.0565 0 0.0735" xyaxes="0 1 0 1 0 0" fovy="70"/>
+                    <!-- wrist: C_camera 받침의 카메라 자리(축에서 56.5mm). 공구 끝 방향(+z)을 본다.
+                         공구 180° 회전에 맞춰 z 축 180° 회전: pos (-0.0565,0,·)→(+0.0565,0,·), xyaxes (0 1 0 1 0 0)→(0 -1 0 -1 0 0). -->
+                    <camera name="wrist" pos="0.0565 0 0.0735" xyaxes="0 -1 0 -1 0 0" fovy="70"/>
                   </body>
                 </body>
               </body>

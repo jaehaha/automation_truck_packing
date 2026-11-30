@@ -50,7 +50,7 @@ ARUCO_BOX_SIZE_M: float = 0.040
 ARUCO_FIDUCIAL_IDS: dict[int, np.ndarray] = {}
 
 # 손목 카메라 광학축의 EEF(TCP) 기준 자세 (4x4 동차 변환, 카메라→TCP).
-# 모델의 wrist 카메라 pos(-0.0565 0 0.0735) + xyaxes 참고. 실물 캘리브레이션 결과로 교체.
+# 모델의 wrist 카메라 pos(0.0565 0 0.0735), xyaxes(0 -1 0 -1 0 0) 참고 (공구 180° 회전 장착). 실물 캘리브레이션 결과로 교체.
 WRIST_CAM_IN_EEF: np.ndarray = np.eye(4)   # placeholder — 실제 값으로 교체
 
 # 전체뷰 카메라 extrinsic (카메라→CF). 매 프레임 ArUco 로 재추정 가능.

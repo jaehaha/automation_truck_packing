@@ -19,12 +19,11 @@ import mujoco
 import numpy as np
 from scipy.optimize import least_squares
 
+from arm import JOINT_HI, JOINT_LO
+
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "modules/transform"))
 from manibox_fk import forward_kinematics, load_config  # noqa: E402
-
-JOINT_LO = np.radians([-150, 0, -170, -100, -70, -170])
-JOINT_HI = np.radians([150, 180, 0, 100, 70, 170])
 
 
 def reference_scene():
