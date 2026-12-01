@@ -20,7 +20,7 @@ import common as C                      # noqa: E402  FK, 치수, 벽 검사 (�
 import rail_ik as RK                    # noqa: E402  5제약 IK (res5, pin_solve, sigma_min, contact_of)
 
 CALIB_PATH = HERE / "calib.json"
-LOOK = np.load(HERE.parent / "unfixed_rail" / "test" / "rail_ik.npz")
+LOOK = dict(np.load(HERE.parent / "unfixed_rail" / "test" / "rail_ik.npz"))   # 바로 다 읽는다 (fork 뒤 지연 로딩 공유 → BadZipFile)
 SIM_CALIB = dict(base_x0_mm=210, base_y_mm=280, base_z_mm=672, tcp_mm=147.5, rail_mm=[0, 1000], pre_mm=40, step_mm=5)  # manibox 모델값
 
 

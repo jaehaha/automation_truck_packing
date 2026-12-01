@@ -914,6 +914,21 @@ class WelcomeScreen(Screen):
                    command=lambda: self.nav.go(ExecutionInputScreen)).pack(side="left", padx=10, ipady=8)
         ttk.Button(btns, text="⚙  개발자 모드", width=18,
                    command=lambda: self.nav.go(DeveloperMenuScreen)).pack(side="left", padx=10, ipady=8)
+        ttk.Button(btns, text="◇  데모", width=18,
+                   command=self._demo).pack(side="left", padx=10, ipady=8)
+        ttk.Label(wrap, text="데모: 장치 모두 연결 → 실물 연동 → reset → moves_tmp.json 의 흡착점을 reset → XYZ 이동으로 차례대로 "
+                             "(시뮬로만 보려면 통합 제어에서 실물 연동 없이 ▶ 데모)", style="Muted.TLabel").pack(pady=(24, 0))
+
+    def _demo(self):
+        """통합 제어 화면으로 가서 실물 데모를 자동으로 시작한다 (장치 연결 → 실물 연동 → reset → 데모)."""
+        if not messagebox.askyesno(
+                "데모",
+                "모든 장치를 연결하고 실물 연동으로 바꾼 뒤,\n"
+                "reset (레일 0 + 팔 mv_pos) 으로 이동하고 데모를 시작합니다.\n"
+                "레일·팔 주변에 사람·물체가 없는지 확인하세요.\n\n진행할까요?", icon="warning", default="no"):
+            return
+        self.nav.go(IntegratedDevScreen)
+        self.nav.current.demo_auto()
 
 
 # ---------- 실행 ----------
@@ -1177,7 +1192,7 @@ class ArmDevScreen(Screen):
     # 실물 reset: 팔이 움직이기 시작하면 subprocess 가 이 줄을 찍고, GUI 가 레일에 MOVE 0 을 보낸다
     RAIL_RESET_MARKER = "[reset] 팔 이동 시작 · 레일 MOVE 0"
     PLAY_PREFIX = "[PLAY] "   # manager/test_play.py PLAY_PREFIX 와 같게 유지 (레일·흡착 요청 줄)
-    PLAY_JOBS = ("test_play", "pack_cycle", "unload_cycle", "goto_xyz")   # 레일·흡착을 [PLAY] 요청으로 GUI 에 맡기는 작업
+    PLAY_JOBS = ("test_play", "pack_cycle", "unload_cycle", "goto_xyz", "demo")   # 레일·흡착을 [PLAY] 요청으로 GUI 에 맡기는 작업
 
     def build(self):
         self.root.title("개발자 — arm")
@@ -1214,7 +1229,8 @@ class ArmDevScreen(Screen):
                        command=lambda f=func: self._call(f)).pack(side="left", padx=4, pady=2)
         # 적재·하차 사이클 (manager/cycle.py) — 값은 manager/cycle.json, 확정할 것은 manager/cycle.md
         row_c = ttk.Frame(fn); row_c.pack(fill="x", padx=8, pady=(0, 6))
-        for label, func in (("▶ 적재 사이클", "pack_cycle"), ("▶ 하차 사이클", "unload_cycle")):
+        for label, func in (("▶ 적재 사이클", "pack_cycle"), ("▶ 하차 사이클", "unload_cycle"),
+                            ("▶ 데모", "demo")):   # demo.py: moves_tmp.json 의 점을 reset → XYZ 반복
             ttk.Button(row_c, text=label, width=18, style="Accent.TButton",
                        command=lambda f=func: self._call(f)).pack(side="left", padx=4, pady=2)
         ttk.Button(row_b, text="■ 중지", width=10, style="Stop.TButton",
@@ -1224,6 +1240,8 @@ class ArmDevScreen(Screen):
         row2 = ttk.Frame(fn); row2.pack(fill="x", padx=8, pady=(0, 6))
         self.use_real_call = tk.BooleanVar(value=False)
         self._job_kind = None
+        self._job_ok = False           # 지금 작업의 subprocess 가 'OK' 를 찍었는지
+        self._last_job = (None, False) # 마지막으로 끝난 작업 (kind, ok) — 미러링 복귀 전에 기록
         self._rail_reset_job = False
         self._play_rail = "idle"       # test play 레일 상태: idle / moving / done / 실패 이유
         self._play_wait = None         # GUI 답을 기다리는 요청: "rail" / "SUCTION ON" / "SUCTION OFF"
@@ -1256,6 +1274,8 @@ class ArmDevScreen(Screen):
         self.runner.stop()
 
     def on_output(self, text: str):
+        if text.strip() == "OK" and self.runner.is_running():
+            self._job_ok = True            # _start_sim_job 스크립트의 성공 표시 (데모 자동 시작이 본다)
         if self._rail_reset_job and text.startswith(self.RAIL_RESET_MARKER) and self.runner.is_running():
             LINK.send("MOVE 0.000")
         if self._job_kind in self.PLAY_JOBS and self.runner.is_running():
@@ -1404,6 +1424,25 @@ class ArmDevScreen(Screen):
                 call = f"test_play.run_sim(robot, speed={follow_speed!r})"
             self._start_sim_job(func, robot_init, call, mirror=use_real, stdin=use_real)
             return
+        if func == "demo":   # demo.py (프로젝트 루트) — reset + XYZ(goto_xyz) 반복
+            self._play_rail, self._play_wait = "idle", None
+            if use_real:
+                robot_init = (
+                    "import demo\n"
+                    "    def show_joints(q_deg):\n"
+                    "        s.d.qpos[1:7] = np.radians(q_deg)\n"
+                    "        on_step()\n"
+                    "    def show_rail(mm):\n"
+                    "        s.d.qpos[0] = mm / 1000.0\n"
+                    "        on_step(force=True)"
+                )
+                call = (f"demo.run_real({self.nav.can_interface!r}, on_feedback=show_joints, "
+                        f"speed_deg_s={speed_deg_s!r}, on_rail=show_rail, free=s.free)")
+            else:
+                robot_init = "import demo\n    robot = Robot.sim(s.m, s.d, on_step=on_step)"
+                call = f"demo.run_sim(robot, speed={follow_speed!r}, free=s.free)"
+            self._start_sim_job(func, robot_init, call, mirror=use_real, stdin=use_real)
+            return
         if func in ("pack_cycle", "unload_cycle"):
             mode = func.split("_")[0]
             self._play_rail, self._play_wait = "idle", None
@@ -1494,6 +1533,7 @@ class ArmDevScreen(Screen):
             "signal.signal(signal.SIGTERM, cancel_motion)\n"
             "sys.path.insert(0, 'modules/arm')\n"
             "sys.path.insert(0, 'manager')\n"
+            "sys.path.insert(0, '.')\n"
             "import mujoco\n"
             "import numpy as np\n"
             "from stacking import Stacker, READY, set_view\n"
@@ -1546,6 +1586,7 @@ class ArmDevScreen(Screen):
         self._sim_frame_mtime = None
         self._sim_image = None
         self._job_kind = kind
+        self._job_ok = False
         if self.runner.start([python_cmd(need_viewer=False), str(script_path)], quiet=quiet, stdin=stdin):
             self._poll_sim_frame(frame_path)
         elif kind != "mirror":
@@ -1570,6 +1611,8 @@ class ArmDevScreen(Screen):
         if running:
             self._sim_after = self.root.after(50, self._poll_sim_frame, frame_path)
             return
+        if self._job_kind not in self.BACKGROUND_JOBS:
+            self._last_job = (self._job_kind, self._job_ok)
         if self._job_kind == "keyboard" and hasattr(self, "_keyboard_job_ended"):
             self._keyboard_job_ended()
         if self._job_kind != "mirror" and self.use_real_call.get():
@@ -1907,6 +1950,84 @@ class IntegratedDevScreen(ArmDevScreen, CameraDevScreen, RailDevScreen, SuctionD
 
         self._show_sim_pose()
 
+    # ---------- 데모 자동 시작 (메인 화면 '데모') ----------
+    DEMO_CONNECT_TIMEOUT_S = 40.0    # 장치 연결 + CAN/MOVE_J 전환 대기 (CAN 활성화는 관리자 인증이 뜰 수 있다)
+    DEMO_RESET_TIMEOUT_S = 120.0
+
+    def demo_auto(self):
+        """장치 모두 연결 → 실물 연동 체크 → reset (레일 0 + 팔 mv_pos) → 데모 (demo.py 실물).
+        각 단계는 root.after 로 상태를 보며 넘어가고, 실패하면 로그에 남기고 멈춘다."""
+        nav = self.nav
+        say = lambda tag, text: self.log_q.put((tag, f"[데모] {text}\n"))
+        if self._busy():
+            say("warn", "실행 중인 동작을 먼저 정지하세요.")
+            return
+        # 1. 장치 연결 (꺼진 것만)
+        for device in nav._all_targets():
+            if not nav.device_on(device):
+                nav.toggle_device(device)
+        say("note", "장치 연결 중 (Arduino · PiPER · 카메라)…")
+        started = time.monotonic()
+
+        def ready():
+            link = nav.can_link
+            return LINK.connected and link.bus is not None and not link.mode_pending and link.mode_ready
+
+        def wait_connected():
+            if nav.current is not self:
+                return
+            if ready():
+                say("done", "Arduino · PiPER 연결됨 → 실물 연동")
+                self.use_real_call.set(True)          # 미러링 시작
+                self.root.after(500, start_home)
+            elif time.monotonic() - started > self.DEMO_CONNECT_TIMEOUT_S:
+                say("err", "장치 연결이 안 돼 데모를 시작하지 않습니다 "
+                           f"(Arduino {'OK' if LINK.connected else '안 됨'} · PiPER "
+                           f"{'OK' if nav.can_link.bus is not None and not nav.can_link.mode_pending else '안 됨'}). "
+                           "상단 바에서 연결 상태를 확인한 뒤 ▶ 데모를 누르세요.")
+            else:
+                self.root.after(200, wait_connected)
+
+        # 2. reset
+        def start_home():
+            if nav.current is not self:
+                return
+            if self._busy():
+                self.root.after(200, start_home)
+                return
+            say("note", "reset (레일 0 + 팔 mv_pos)…")
+            self._call("reset")
+            if self._job_kind != "reset" or not self.runner.is_running():
+                say("err", "reset 을 시작하지 못해 데모를 멈춥니다 (위 메시지 참고).")
+                return
+            self.root.after(300, wait_home, time.monotonic())
+
+        def wait_home(t0):
+            if nav.current is not self:
+                return
+            if self._job_kind == "reset" and self.runner.is_running():
+                if time.monotonic() - t0 > self.DEMO_RESET_TIMEOUT_S:
+                    say("err", "reset 이 끝나지 않아 데모를 멈춥니다.")
+                    return
+                self.root.after(200, wait_home, t0)
+                return
+            if self._last_job != ("reset", True):
+                say("err", "reset 이 정상으로 끝나지 않아 데모를 시작하지 않습니다.")
+                return
+            say("done", "reset 완료 → 데모 시작")
+            self.root.after(300, start_demo)
+
+        # 3. 데모
+        def start_demo():
+            if nav.current is not self:
+                return
+            if self._busy():
+                self.root.after(200, start_demo)
+                return
+            self._call("demo")
+
+        self.root.after(200, wait_connected)
+
     # ---------- XYZ 모드 (좌표 → 5제약 IK → 레일 + 팔) ----------
     # 계획: modules/arm/ik/xyz/planner.py · 실행: manager/goto_xyz.py · 실물 보정값: modules/arm/ik/xyz/calib.json
     def _build_xyz_controls(self, parent):
@@ -1923,7 +2044,7 @@ class IntegratedDevScreen(ArmDevScreen, CameraDevScreen, RailDevScreen, SuctionD
             entry.bind("<Return>", lambda _e: self._goto_xyz())
         ttk.Button(r1, text="▶ 이동", width=10, style="Accent.TButton", command=self._goto_xyz).pack(side="left", padx=(16, 4))
         ttk.Button(r1, text="■ 중지", width=10, style="Stop.TButton", command=self._stop_call).pack(side="left", padx=4)
-        ttk.Button(r1, text="HOME", width=10,   # skills.reset = 팔 mv_pos + 레일 0 (실물은 아두이노 연결 필요)
+        ttk.Button(r1, text="reset", width=10,   # skills.reset = 팔 mv_pos + 레일 0 (실물은 아두이노 연결 필요)
                    command=lambda: self._call("reset")).pack(side="left", padx=(12, 4))
         # 팔 속도 — Arm 탭의 '팔 속도 (deg/s)' 와 같은 변수 (한쪽을 고치면 다른 쪽도 바뀐다)
         r2 = ttk.Frame(frame); r2.pack(fill="x", padx=8, pady=(0, 2))
@@ -1939,7 +2060,7 @@ class IntegratedDevScreen(ArmDevScreen, CameraDevScreen, RailDevScreen, SuctionD
             "실물/시뮬은 Arm 탭 '실물 연동' 체크. "
             "실물: 팔이 mv_pos 근처여야 하고 (아니면 거부), 레일 INIT · 아두이노 연결 필요. "
             "순서: 계획 → 시뮬 충돌 검사 → 레일 MOVE (DONE 대기) → pre-place (접촉면 −40 mm) → 5 mm 씩 삽입. "
-            "돌아오기는 HOME (팔 mv_pos + 레일 0 동시). 시뮬은 MuJoCo 모델값, 실물은 modules/arm/ik/xyz/calib.json 보정값을 쓴다."
+            "돌아오기는 reset (팔 mv_pos + 레일 0 동시). 시뮬은 MuJoCo 모델값, 실물은 modules/arm/ik/xyz/calib.json 보정값을 쓴다."
         )).pack(anchor="w", padx=8, pady=(0, 6))
 
     def _goto_xyz(self):

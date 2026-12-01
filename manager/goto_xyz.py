@@ -6,7 +6,7 @@ gui.py 는 건드리지 않는다. 터미널에서 직접 부른다.
   python manager/goto_xyz.py 1095 130 120 --real --port /dev/ttyACM0         # 실물: 레일(아두이노) + 팔(PiPER CAN)
       --can can0  --speed 30 (deg/s)  --no-rail (레일은 직접 놓고 팔만)  --no-check (시뮬 충돌 검사 생략)
 
-실물 순서: 보낼 명령 출력 → 시뮬 충돌 검사 → 팔이 mv_pos 근처인지 확인 → 아두이노 MOVE s (DONE 대기) → 팔 pre-place → 5 mm 씩 삽입.
+실물 순서: 보낼 명령 출력 → 시뮬 충돌 검사 → 팔이 mv_pos 근처인지 확인 → 아두이노 MOVE s (DONE 대기) → 팔 pre-place → 삽입 8 행을 한 경로로 (_move_real 에 [n, 6] 경로를 주면 중간 정지 없이 통과).
 해가 없거나 검사에 걸리면 아무 신호도 보내지 않는다. 돌아오기는 기존 mv_pos (GUI arm 화면 또는 test_play).
 레일은 미리 INITIALIZE 돼 있어야 한다 (GUI Rail 화면 Initialize, 0 = 투입 쪽 끝). 보정값: modules/arm/ik/xyz/calib.json.
 """
@@ -68,8 +68,8 @@ def _check(free, wps, what):
 def commands(s_mm, rows, port, can):
     """실물에 보낼 명령 목록 (출력용)."""
     out = [f"아두이노({port}): MOVE {s_mm:.3f}  → DONE 대기"] if port else ["레일: 직접 놓는다 (--no-rail)"]
-    out += [f"PiPER({can}) _move_real {i + 1}/{len(rows)} {'pre-place' if i == 0 else f'삽입 {i}'}: {np.round(r, 1).tolist()} deg"
-            for i, r in enumerate(rows)]
+    out += [f"PiPER({can}) _move_real pre-place: {np.round(rows[0], 1).tolist()} deg",
+            f"PiPER({can}) _move_real 삽입 (경로 {len(rows) - 1} 행, 한 번에): " + " → ".join(str(np.round(r, 1).tolist()) for r in rows[1:])]
     return out
 
 
@@ -79,7 +79,12 @@ def run_sim(robot, X, Y, Z, speed: float = 0.3, free=None) -> bool:
     p = _plan(X, Y, Z, planner.SIM_CALIB)
     if p is None:
         return False
-    s_mm, rows = p
+    return exec_sim(robot, p, speed, free)
+
+
+def exec_sim(robot, plan, speed: float = 0.3, free=None) -> bool:
+    """미리 푼 plan = (s_mm, rows_deg) (planner.plan, SIM_CALIB) 을 Robot.sim 으로 실행. demo.py 가 쓴다."""
+    s_mm, rows = plan
     state = robot.state()
     wps = _waypoints(np.r_[state.rail, state.q], s_mm, rows)
     if free is not None:
@@ -152,9 +157,8 @@ def run_real(X, Y, Z, port, can="can0", speed_deg_s=30.0, check=True, dry=False)
             _say("레일 도착: " + " | ".join(lines[-2:]))
         _say(f"팔 pre-place: {np.round(rows[0], 1).tolist()}")
         skills._move_real(arm, rows[0], None, speed_deg_s, name="pre-place")
-        for i, row in enumerate(rows[1:], start=1):
-            _say(f"삽입 {i}/{len(rows) - 1}")
-            skills._move_real(arm, row, None, speed_deg_s, name=f"삽입 {i}/{len(rows) - 1}")
+        _say(f"삽입 {len(rows) - 1} 행을 한 경로로 (중간 정지 없음)")
+        skills._move_real(arm, rows[1:], None, speed_deg_s, name="삽입")
         _say(f"도착: 실측 관절 {np.round(arm.read(), 1).tolist()} deg")
     if ard is not None:
         ard.close()
@@ -162,48 +166,59 @@ def run_real(X, Y, Z, port, can="can0", speed_deg_s=30.0, check=True, dry=False)
 
 
 def run_real_gui(channel, X, Y, Z, on_feedback=None, speed_deg_s=30.0, on_rail=None, free=None) -> bool:
-    """GUI 개발자 모드 XYZ 탭 (실물 연동) 용. 레일은 GUI 가 시리얼을 잡고 있으므로 test_play 와 같은
-    [PLAY] RAIL_START / RAIL_WAIT 요청(stdin 응답)으로 보내고, 팔은 PiPER CAN 으로 직접 움직인다.
-    free 는 stacking.Stacker.free (시뮬 충돌 검사, None 이면 생략). 해 없음·자세 불량·검사 실패면 아무 신호도 보내지 않는다."""
-    import test_play
+    """GUI 개발자 모드 XYZ 탭 (실물 연동) 용. 팔을 enable 한 뒤 run_real_arm 을 한 번 부른다."""
+    from arm import real_arm_session
 
+    with real_arm_session(channel, speed_deg_s) as arm:
+        return run_real_arm(arm, X, Y, Z, on_feedback, speed_deg_s, on_rail, free)
+
+
+def run_real_arm(arm, X, Y, Z, on_feedback=None, speed_deg_s=30.0, on_rail=None, free=None) -> bool:
+    """이미 enable 된 PiPER (real_arm_session 안) 로 (X, Y, Z) 이동. 여러 점을 이어서 갈 때 (demo.py) 쓴다.
+    레일은 GUI 가 시리얼을 잡고 있으므로 test_play 와 같은 [PLAY] RAIL_START / RAIL_WAIT 요청(stdin 응답)으로 보낸다.
+    free 는 stacking.Stacker.free (시뮬 충돌 검사, None 이면 생략). 해 없음·자세 불량·검사 실패면 아무 신호도 보내지 않는다."""
     calib = planner.load_calib()
     p = _plan(X, Y, Z, calib)
     if p is None:
         return False
-    s_mm, rows = p
-    _say("보낼 명령:")
-    for c in commands(s_mm, rows, "GUI 아두이노 연결", channel):
-        print("    " + c, flush=True)
-    from arm import real_arm_session
+    return exec_real_arm(arm, X, p, on_feedback, speed_deg_s, on_rail, free, calib)
 
-    with real_arm_session(channel, speed_deg_s) as arm:
-        q_now = arm.ready()
-        far = float(np.max(np.abs(np.asarray(q_now, float) - skills.MV_POS_DEG)))
-        if far > TRAVEL_TOL_DEG:
-            _say(f"팔이 이동 자세(mv_pos) 가 아닙니다 (최대 {far:.1f}° 차이 > {TRAVEL_TOL_DEG:g}°) — 삽입된 채 레일을 끌 수 없습니다. 먼저 mv_pos. 움직이지 않습니다")
+
+def exec_real_arm(arm, X, plan, on_feedback=None, speed_deg_s=30.0, on_rail=None, free=None, calib=None) -> bool:
+    """미리 푼 plan = (s_mm, rows_deg) (planner.plan, load_calib()) 을 enable 된 PiPER 로 실행 (run_real_arm 과 같은 순서).
+    X 는 시뮬 검사·미리보기 좌표 환산에만 쓴다. demo.py 가 쓴다."""
+    import test_play
+
+    calib = planner.load_calib() if calib is None else calib
+    s_mm, rows = plan
+    _say("보낼 명령:")
+    for c in commands(s_mm, rows, "GUI 아두이노 연결", "PiPER"):
+        print("    " + c, flush=True)
+    q_now = arm.ready()
+    far = float(np.max(np.abs(np.asarray(q_now, float) - skills.MV_POS_DEG)))
+    if far > TRAVEL_TOL_DEG:
+        _say(f"팔이 이동 자세(mv_pos) 가 아닙니다 (최대 {far:.1f}° 차이 > {TRAVEL_TOL_DEG:g}°) — 삽입된 채 레일을 끌 수 없습니다. 먼저 mv_pos. 움직이지 않습니다")
+        return False
+    _, s_sim = _to_sim(X, s_mm, calib)          # 시뮬 미리보기는 모델 좌표 (레일 +12.5 mm)
+    if free is not None:
+        if not 0 <= s_sim <= 1000:
+            _say(f"시뮬 검사 불가: 모델 레일 범위 밖 (모델 좌표 {s_sim:.0f} mm) — 움직이지 않습니다")
             return False
-        _, s_sim = _to_sim(X, s_mm, calib)          # 시뮬 미리보기는 모델 좌표 (레일 +12.5 mm)
-        if free is not None:
-            if not 0 <= s_sim <= 1000:
-                _say(f"시뮬 검사 불가: 모델 레일 범위 밖 (모델 좌표 {s_sim:.0f} mm) — 움직이지 않습니다")
-                return False
-            ok = _check(free, _waypoints(np.r_[s_sim / 1000.0, np.radians(q_now)], s_sim, rows), "레일 도착 후 팔 이동 + 삽입")
-            if on_feedback is not None:
-                on_feedback(q_now)                   # free() 가 qpos 를 마지막 검사 자세에 둔다 → 미리보기를 실제 자세로
-            if not ok:
-                return False
-        _say(f"레일 MOVE {s_mm:.3f} → DONE 대기")
-        test_play._request(f"RAIL_START {s_mm:.3f}")
-        test_play._request("RAIL_WAIT")
-        if on_rail is not None:
-            on_rail(s_sim)
-        _say(f"팔 pre-place: {np.round(rows[0], 1).tolist()}")
-        skills._move_real(arm, rows[0], on_feedback, speed_deg_s, name="pre-place")
-        for i, row in enumerate(rows[1:], start=1):
-            _say(f"삽입 {i}/{len(rows) - 1}")
-            skills._move_real(arm, row, on_feedback, speed_deg_s, name=f"삽입 {i}/{len(rows) - 1}")
-        _say(f"도착: 실측 관절 {np.round(arm.read(), 1).tolist()} deg")
+        ok = _check(free, _waypoints(np.r_[s_sim / 1000.0, np.radians(q_now)], s_sim, rows), "레일 도착 후 팔 이동 + 삽입")
+        if on_feedback is not None:
+            on_feedback(q_now)                   # free() 가 qpos 를 마지막 검사 자세에 둔다 → 미리보기를 실제 자세로
+        if not ok:
+            return False
+    _say(f"레일 MOVE {s_mm:.3f} → DONE 대기")
+    test_play._request(f"RAIL_START {s_mm:.3f}")
+    test_play._request("RAIL_WAIT")
+    if on_rail is not None:
+        on_rail(s_sim)
+    _say(f"팔 pre-place: {np.round(rows[0], 1).tolist()}")
+    skills._move_real(arm, rows[0], on_feedback, speed_deg_s, name="pre-place")
+    _say(f"삽입 {len(rows) - 1} 행을 한 경로로 (중간 정지 없음)")
+    skills._move_real(arm, rows[1:], on_feedback, speed_deg_s, name="삽입")
+    _say(f"도착: 실측 관절 {np.round(arm.read(), 1).tolist()} deg")
     return True
 
 

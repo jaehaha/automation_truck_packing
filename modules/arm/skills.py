@@ -112,6 +112,8 @@ REAL_TRACKING_LAG_S = 0.15   # 허용할 추종 지연 시간 (s). 50 deg/s 실�
 def _move_real(arm, goal_deg, on_feedback=None, speed_deg_s: float = 30.0, name: str = "목표"):
     """실물 PiPER 관절 6개를 goal_deg 로 보간 이동시키고 실측 각도로 도착을 확인한다.
 
+    goal_deg: 자세 [6] 또는 경로 [n, 6]. 경로면 중간 자세는 멈추지 않고 지나가고 (램프 하나, 도착 확인은 끝에서만)
+              — 자세마다 따로 부르면 5 mm 삽입처럼 짧은 구간에서 뚝뚝 끊긴다.
     speed_deg_s: 가장 많이 움직이는 관절의 최대 속도 (deg/s). 가속도도 같은 값(deg/s²)을 쓴다.
     실패/중단 시 현재 실측 자세를 유지(hold)한 뒤 예외를 다시 던진다.
     """
@@ -125,10 +127,18 @@ def _move_real(arm, goal_deg, on_feedback=None, speed_deg_s: float = 30.0, name:
     if np.all(start > lo - REAL_LIMIT_SLACK_DEG) and np.all(start < hi + REAL_LIMIT_SLACK_DEG):
         # 한계에 붙어 멈춘 팔은 실측이 한계를 0.0x° 넘기도 한다 → 한계 위에서 출발한 것으로 본다 (안 그러면 어떤 동작도 못 함)
         start = np.clip(start, lo, hi)
-    goal = np.array(goal_deg, dtype=float)
-    joint_frames(start)
-    joint_frames(goal)
-    distance = float(np.max(np.abs(start - goal)))
+    pts = np.vstack([start, np.atleast_2d(np.array(goal_deg, dtype=float))])   # 경로 꼭짓점 (출발 포함)
+    goal = pts[-1]
+    for q in pts:
+        joint_frames(q)
+    cum = np.r_[0.0, np.cumsum(np.max(np.abs(np.diff(pts, axis=0)), axis=1))]  # 꼭짓점까지 누적 거리 (가장 많이 움직인 관절 기준)
+    distance = float(cum[-1])
+
+    def along(travelled):
+        """누적 거리 travelled 인 경로 위 자세 (꼭짓점 사이 선형 보간)."""
+        i = min(int(np.searchsorted(cum, travelled, side="right")) - 1, len(pts) - 2)
+        seg = cum[i + 1] - cum[i]
+        return pts[i] + (pts[i + 1] - pts[i]) * ((travelled - cum[i]) / seg if seg > 0 else 1.0)
     target = start.copy()
     remaining = distance
     velocity = 0.0
@@ -163,7 +173,7 @@ def _move_real(arm, goal_deg, on_feedback=None, speed_deg_s: float = 30.0, name:
             velocity = min(speed_deg_s, velocity + acceleration_deg_s2 * dt,
                            math.sqrt(2 * acceleration_deg_s2 * remaining))
             remaining = max(0.0, remaining - velocity * dt)
-            target = goal + (start - goal) * (remaining / distance) if remaining > 0 else goal.copy()
+            target = along(distance - remaining) if remaining > 0 else goal.copy()
     except BaseException:
         try:
             arm.hold()

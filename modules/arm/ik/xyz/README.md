@@ -5,7 +5,7 @@
 | 파일 | 역할 |
 |---|---|
 | `planner.py` | MuJoCo 없는 계획기. `plan(X, Y, Z, calib, log) → (s_mm, rows_deg)`; `check_path(free, waypoints)` 충돌 검사. `python planner.py X Y Z [--sim]` 은 계획만 출력 |
-| `calib.json` | **실물 보정값** — 실험하며 고친다. `base_x0_mm` 130 = 레일 0 에서 베이스 월드 x (베이스 x = 130 + s), `base_y_mm`, `base_z_mm`, `tcp_mm` 160, `rail_mm` 창, `pre_mm`, `step_mm` |
+| `calib.json` | **실물 보정값** — 실험하며 고친다. `base_x0_mm` 130 = 레일 0 에서 베이스 월드 x (베이스 x = 130 + s), `base_y_mm`, `base_z_mm`, `tcp_mm` 160, `rail_mm` 창 (윗값 815: 레일이 먼저 가므로 mv_pos 흡착컵이 내부 가벽에 닿지 않는 최대 — 1000 이면 P014·P061 같은 점에서 s≈850 해를 골라 검사에 걸린다), `pre_mm`, `step_mm` |
 | `../../../../manager/goto_xyz.py` | 터미널 진입점. 계획·명령 출력 / `--sim` 뷰어 / `--real` 실물 (레일 아두이노 + 팔 CAN) |
 | `goto.py` | 독립 시뮬 (뷰어 + 슬라이더 패널, 또는 영상) |
 
@@ -21,11 +21,10 @@ python manager/goto_xyz.py 1095 130 120 --real --port /dev/ttyACM0   # 실물: �
 [xyz] 채택 접촉x +390.3 mm, s = 575 mm, 삽입 9 행, 관절 점프 최대 1.3°
 [xyz] 보낼 명령:
     아두이노(/dev/ttyACM0): MOVE 574.676  → DONE 대기
-    PiPER(can0) _move_real 1/9 pre-place: [56.5, 77.0, -102.2, -71.6, 61.5, 55.1] deg
-    …
-    PiPER(can0) _move_real 9/9 삽입 8: [47.1, 81.9, -106.7, -65.2, 53.8, 51.9] deg
+    PiPER(can0) _move_real pre-place: [56.5, 77.0, -102.2, -71.6, 61.5, 55.1] deg
+    PiPER(can0) _move_real 삽입 (경로 8 행, 한 번에): [...] → … → [47.1, 81.9, -106.7, -65.2, 53.8, 51.9]
 ```
-- 실물 순서: 계획 → 명령 출력 → 팔 enable → 팔이 mv_pos 에서 10° 안인지 확인 → `Stacker.free` 로 경로(레일 도착 후 팔 이동 + 삽입) 검사 → 아두이노 MOVE → DONE 대기 → `skills._move_real` 로 pre-place → 삽입 행.
+- 실물 순서: 계획 → 명령 출력 → 팔 enable → 팔이 mv_pos 에서 10° 안인지 확인 → `Stacker.free` 로 경로(레일 도착 후 팔 이동 + 삽입) 검사 → 아두이노 MOVE → DONE 대기 → `skills._move_real` 로 pre-place → 삽입 8 행을 경로 하나로 (행마다 따로 부르면 5 mm 마다 멈춰 뚝뚝 끊긴다: 모의 시계로 3.6 s → 0.8 s).
 - 해가 없거나, mv_pos 가 아니거나, 검사에 걸리면 **아무 신호도 보내지 않는다**. 돌아오기는 기존 mv_pos (GUI arm 화면 / test_play).
 - 레일은 미리 INITIALIZE 돼 있어야 한다 (GUI Rail 화면 Initialize, 0 = 투입 쪽 끝). GUI 가 같은 포트를 잡고 있으면 먼저 놓는다.
 - 시뮬 검사는 실물 좌표를 모델 좌표로 옮겨서 한다 (점 x +80 = 210 − base_x0, 레일 +12.5 = tcp 차이). 모델 레일 범위 밖이면 거부 (`--no-check` 로 생략).
