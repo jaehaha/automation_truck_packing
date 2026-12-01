@@ -61,13 +61,44 @@ def _apply_fonts(root: tk.Tk) -> None:
     for name in ("TkDefaultFont", "TkTextFont", "TkMenuFont", "TkHeadingFont",
                  "TkCaptionFont", "TkSmallCaptionFont", "TkIconFont", "TkTooltipFont"):
         try:
-            tkfont.nametofont(name, root).configure(family=UI_FONT)
+            tkfont.nametofont(name, root).configure(family=UI_FONT, size=10)
         except tk.TclError:
             pass
     try:
-        tkfont.nametofont("TkFixedFont", root).configure(family=MONO_FONT)
+        tkfont.nametofont("TkFixedFont", root).configure(family=MONO_FONT, size=10)
     except tk.TclError:
         pass
+
+
+# 색 (sv_ttk light 테마와 어울리는 값)
+COLOR_ACCENT = "#0067c0"     # 주요 동작 버튼 · 선택 강조
+COLOR_OK = "#1f7a3a"         # 연결됨 · 완료
+COLOR_WARN = "#9a5b00"
+COLOR_ERR = "#c42b1c"
+COLOR_MUTED = "#6b6b6b"      # 설명 글자
+COLOR_PANEL = "#ffffff"      # 로그·입력 바탕
+
+
+def _apply_theme(root: tk.Tk) -> None:
+    """sv_ttk(Sun Valley) 라이트 테마 + 공통 스타일. sv_ttk 가 없으면 clam 으로 최소한만 정리."""
+    style = ttk.Style(root)
+    try:
+        import sv_ttk
+        sv_ttk.set_theme("light", root)
+    except ImportError:
+        print("[gui] sv_ttk 없음 (pip install sv-ttk) — 기본 테마로 표시", flush=True)
+        style.theme_use("clam")
+        style.configure("Accent.TButton", foreground=COLOR_ACCENT)
+    style.configure("TLabelframe", padding=(10, 6, 10, 8))
+    style.configure("TLabelframe.Label", font=(UI_FONT, 10, "bold"), foreground=COLOR_MUTED)
+    style.configure("TNotebook.Tab", padding=(14, 6))
+    style.configure("TButton", padding=(10, 5))
+    style.configure("Title.TLabel", font=(UI_FONT, 18, "bold"))
+    style.configure("Hero.TLabel", font=(UI_FONT, 40, "bold"))
+    style.configure("Sub.TLabel", font=(UI_FONT, 13), foreground=COLOR_MUTED)
+    style.configure("Muted.TLabel", foreground=COLOR_MUTED)
+    style.configure("Stop.TButton", foreground=COLOR_ERR)
+    style.map("Stop.TButton", foreground=[("disabled", COLOR_MUTED), ("!disabled", COLOR_ERR)])
 
 
 def _apply_icon(root: tk.Tk) -> None:
@@ -406,7 +437,7 @@ class Screen:
         if back_to is not None:
             ttk.Button(bar, text="← 뒤로", width=10,
                        command=lambda: self.nav.go(back_to)).pack(side="left")
-        ttk.Label(bar, text=title, font=(UI_FONT, 16, "bold")).pack(side="left", padx=20)
+        ttk.Label(bar, text=title, style="Title.TLabel").pack(side="left", padx=16)
         return bar
 
     # ---------- 공통: 로그 영역 ----------
@@ -415,10 +446,12 @@ class Screen:
         logf = ttk.LabelFrame(parent, text="로그")
         logf.pack(fill="both", expand=True, padx=10, pady=10)
         log = scrolledtext.ScrolledText(logf, height=height, wrap="word",
-                                         font=(MONO_FONT, 10))
-        log.pack(fill="both", expand=True, padx=4, pady=4)
-        for tag, color in (("cmd", "#005fa3"), ("warn", "#aa6600"),
-                           ("err", "#b00020"), ("done", "#2a7a2a"), ("note", "#555555")):
+                                         font=(MONO_FONT, 10), relief="flat", borderwidth=0,
+                                         background=COLOR_PANEL, highlightthickness=1,
+                                         highlightbackground="#e0e0e0", padx=6, pady=4)
+        log.pack(fill="both", expand=True, padx=2, pady=2)
+        for tag, color in (("cmd", COLOR_ACCENT), ("warn", COLOR_WARN),
+                           ("err", COLOR_ERR), ("done", COLOR_OK), ("note", COLOR_MUTED)):
             log.tag_config(tag, foreground=color)
         self.log = log
         LINK.attach(self.log_q)                # 아두이노 수신 줄은 지금 화면 로그로
@@ -463,9 +496,9 @@ class Navigator:
 
     DEVICES = ("arduino", "piper", "wrist", "overview")
     CAMERA_ROLES = ("wrist", "overview")
-    TILE_HOVER = "#3b78d8"      # 마우스를 올렸을 때 테두리 색
-    TILE_ON = "#2a7a2a"         # 연결됨 글자색
-    TILE_OFF = "#555555"
+    TILE_HOVER = COLOR_ACCENT   # 마우스를 올렸을 때 테두리 색
+    TILE_ON = COLOR_OK          # 연결됨 글자색
+    TILE_OFF = COLOR_MUTED
 
     def __init__(self, root: tk.Tk):
         self.root = root
@@ -873,15 +906,14 @@ class WelcomeScreen(Screen):
         wrap = (ttk.Frame(self.container))
         wrap.pack(expand=True, fill="both", padx=40, pady=40)
 
-        ttk.Label(wrap, text="ManiBox", font=(UI_FONT, 36, "bold")).pack(pady=(40, 10))
-        ttk.Label(wrap, text="Automated Truck Packing",
-                  font=(UI_FONT, 14)).pack(pady=(0, 40))
+        ttk.Label(wrap, text="ManiBox", style="Hero.TLabel").pack(pady=(60, 4))
+        ttk.Label(wrap, text="Automated Truck Packing", style="Sub.TLabel").pack(pady=(0, 48))
 
-        btns = ttk.Frame(wrap); btns.pack(pady=20)
-        ttk.Button(btns, text="▶  실행", width=18,
-                   command=lambda: self.nav.go(ExecutionInputScreen)).pack(side="left", padx=10, ipady=10)
+        btns = ttk.Frame(wrap); btns.pack(pady=10)
+        ttk.Button(btns, text="▶  실행", width=18, style="Accent.TButton",
+                   command=lambda: self.nav.go(ExecutionInputScreen)).pack(side="left", padx=10, ipady=8)
         ttk.Button(btns, text="⚙  개발자 모드", width=18,
-                   command=lambda: self.nav.go(DeveloperMenuScreen)).pack(side="left", padx=10, ipady=10)
+                   command=lambda: self.nav.go(DeveloperMenuScreen)).pack(side="left", padx=10, ipady=8)
 
 
 # ---------- 실행 ----------
@@ -973,7 +1005,7 @@ class ExecutionInferenceScreen(Screen):
         self.btn_next = ttk.Button(btns, text="다음 →", width=14, state="disabled",
                                     command=self._to_run)
         self.btn_next.pack(side="right", padx=8)
-        ttk.Button(btns, text="■ Stop", width=10,
+        ttk.Button(btns, text="■ Stop", width=10, style="Stop.TButton",
                    command=self.runner.stop).pack(side="right")
 
         out_path = self.kwargs["out_path"]
@@ -1027,8 +1059,8 @@ class ExecutionRunScreen(Screen):
         ttk.Entry(row, textvariable=self.speed, width=6).pack(side="left", padx=(4, 0))
 
         btns = (ttk.Frame(self.container)); btns.pack(fill="x", padx=10, pady=8)
-        ttk.Button(btns, text="▶ 적재 실행", width=20, command=self._run).pack(side="left", padx=4)
-        ttk.Button(btns, text="■ Stop", width=10, command=self.runner.stop).pack(side="left", padx=4)
+        ttk.Button(btns, text="▶ 적재 실행", width=20, style="Accent.TButton", command=self._run).pack(side="left", padx=4)
+        ttk.Button(btns, text="■ Stop", width=10, style="Stop.TButton", command=self.runner.stop).pack(side="left", padx=4)
 
         self.make_log(height=18)
         self._moves = moves
@@ -1066,10 +1098,10 @@ class DeveloperMenuScreen(Screen):
             # Arm / Suction / Camera / Rail 개별 화면(ArmDevScreen 등)은 통합 제어에 다 들어 있어 메뉴에서 뺐다. 클래스는 남아 있다.
         ]
         for i, (label, cls, desc) in enumerate(items):
-            fr = ttk.Frame(grid); fr.pack(fill="x", pady=4)
-            ttk.Button(fr, text=label, width=22,
-                       command=lambda c=cls: self.nav.go(c)).pack(side="left")
-            ttk.Label(fr, text=desc, foreground="#666").pack(side="left", padx=12)
+            fr = ttk.Frame(grid); fr.pack(fill="x", pady=6)
+            ttk.Button(fr, text=label, width=22, style="Accent.TButton" if i == 1 else "TButton",
+                       command=lambda c=cls: self.nav.go(c)).pack(side="left", ipady=4)
+            ttk.Label(fr, text=desc, style="Muted.TLabel").pack(side="left", padx=14)
 
 
 class AlgorithmDevScreen(Screen):
@@ -1101,7 +1133,7 @@ class AlgorithmDevScreen(Screen):
 
         btns = (ttk.Frame(self.container)); btns.pack(fill="x", padx=10, pady=8)
         ttk.Button(btns, text="▶ 추론", width=12, command=self._run).pack(side="left", padx=4)
-        ttk.Button(btns, text="■ Stop", width=10, command=self.runner.stop).pack(side="left", padx=4)
+        ttk.Button(btns, text="■ Stop", width=10, style="Stop.TButton", command=self.runner.stop).pack(side="left", padx=4)
 
         self.make_log(height=16)
 
@@ -1183,12 +1215,10 @@ class ArmDevScreen(Screen):
         # 적재·하차 사이클 (manager/cycle.py) — 값은 manager/cycle.json, 확정할 것은 manager/cycle.md
         row_c = ttk.Frame(fn); row_c.pack(fill="x", padx=8, pady=(0, 6))
         for label, func in (("▶ 적재 사이클", "pack_cycle"), ("▶ 하차 사이클", "unload_cycle")):
-            ttk.Button(row_c, text=label, width=18,
+            ttk.Button(row_c, text=label, width=18, style="Accent.TButton",
                        command=lambda f=func: self._call(f)).pack(side="left", padx=4, pady=2)
-        ttk.Button(row_b, text="■ 중지", width=10,
+        ttk.Button(row_b, text="■ 중지", width=10, style="Stop.TButton",
                    command=self._stop_call).pack(side="left", padx=(12, 4), pady=2)
-        ttk.Button(row_b, text="모터 해제", width=10,
-                   command=self._release_motors).pack(side="left", padx=4, pady=2)
 
         # 실물 연동 체크 — 체크 해제 시 sim 만
         row2 = ttk.Frame(fn); row2.pack(fill="x", padx=8, pady=(0, 6))
@@ -1203,6 +1233,8 @@ class ArmDevScreen(Screen):
         ttk.Checkbutton(toggle_parent,
                         text="실물 연동 (체크 해제 시 sim 만)",
                         variable=self.use_real_call).pack(side="left", padx=(12, 0) if toggle_parent is not row2 else 0)
+        ttk.Button(toggle_parent, text="모터 해제", width=10,   # 실물 전용 (휴식 자세 → 6축 힘 풀기)
+                   command=self._release_motors).pack(side="left", padx=(12, 4))
         # 팔 관절 속도 (deg/s) — 실물 mv_pos 는 그대로, sim/dual 동작은 follow 배율로 환산
         ttk.Label(row2, text="팔 속도 (deg/s)").pack(side="left", padx=(16, 4))
         self.arm_speed = tk.StringVar(value="100.0")
@@ -1579,7 +1611,7 @@ class CameraDevScreen(Screen):
         self._build_camera_settings(info)
         ttk.Label(self.container, text="역할별 카메라를 고르세요 (번호가 바뀌어도 같은 카메라를 찾습니다). "
                                        "연결 / 연결 끊기는 상단 바의 wrist · overview 를 클릭.",
-                  foreground="#555").pack(anchor="w", padx=14, pady=4)
+                  style="Muted.TLabel").pack(anchor="w", padx=14, pady=4)
 
         preview = ttk.Frame(self.container)
         preview.pack(fill="both", expand=True, padx=10, pady=4)
@@ -1710,9 +1742,9 @@ class RailDevScreen(Screen):
         row = ttk.Frame(tests); row.pack(fill="x", padx=8, pady=6)
         ttk.Button(row, text="전체 테스트 (test.py rail)", width=24,
                    command=self._full).pack(side="left", padx=4)
-        ttk.Button(row, text="■ Stop", width=10,
+        ttk.Button(row, text="■ Stop", width=10, style="Stop.TButton",
                    command=self.runner.stop).pack(side="left", padx=4)
-        ttk.Label(row, text="※ 실행 시 GUI 연결 자동 해제", foreground="#666").pack(side="left", padx=8)
+        ttk.Label(row, text="※ 실행 시 GUI 연결 자동 해제", style="Muted.TLabel").pack(side="left", padx=8)
 
         self.make_log(height=12)
 
@@ -1889,8 +1921,8 @@ class IntegratedDevScreen(ArmDevScreen, CameraDevScreen, RailDevScreen, SuctionD
             entry = ttk.Entry(r1, textvariable=var, width=7)
             entry.pack(side="left")
             entry.bind("<Return>", lambda _e: self._goto_xyz())
-        ttk.Button(r1, text="▶ 이동", width=10, command=self._goto_xyz).pack(side="left", padx=(16, 4))
-        ttk.Button(r1, text="■ 중지", width=10, command=self._stop_call).pack(side="left", padx=4)
+        ttk.Button(r1, text="▶ 이동", width=10, style="Accent.TButton", command=self._goto_xyz).pack(side="left", padx=(16, 4))
+        ttk.Button(r1, text="■ 중지", width=10, style="Stop.TButton", command=self._stop_call).pack(side="left", padx=4)
         ttk.Button(r1, text="HOME", width=10,   # skills.reset = 팔 mv_pos + 레일 0 (실물은 아두이노 연결 필요)
                    command=lambda: self._call("reset")).pack(side="left", padx=(12, 4))
         # 팔 속도 — Arm 탭의 '팔 속도 (deg/s)' 와 같은 변수 (한쪽을 고치면 다른 쪽도 바뀐다)
@@ -1900,8 +1932,8 @@ class IntegratedDevScreen(ArmDevScreen, CameraDevScreen, RailDevScreen, SuctionD
         speed_entry.pack(side="left")
         speed_entry.bind("<Return>", lambda _e: self._goto_xyz())
         ttk.Label(r2, text=f"(0 < v ≤ {ARM_MAX_SPEED_DEG_S:g} · 실물은 관절 최대 속도, 시뮬은 같은 값을 follow 배율로 환산 · "
-                           "Arm 탭 값과 연동)", foreground="#666").pack(side="left", padx=(4, 0))
-        ttk.Label(frame, foreground="#555", wraplength=760, justify="left", text=(
+                           "Arm 탭 값과 연동)", style="Muted.TLabel").pack(side="left", padx=(4, 0))
+        ttk.Label(frame, style="Muted.TLabel", wraplength=760, justify="left", text=(
             "X 레일 방향 (투입 쪽 0 → 안쪽 +) · Y 폭 · Z 바닥판 위 높이. 점 = 흡착컵 접촉면, 공구축은 +X (면 수직, roll 0) 고정. "
             "레일 위치는 IK 해에서 역산되고 점마다 다르다 (0 ~ 1000 mm 밖이면 해 없음). "
             "실물/시뮬은 Arm 탭 '실물 연동' 체크. "
@@ -1982,7 +2014,7 @@ class IntegratedDevScreen(ArmDevScreen, CameraDevScreen, RailDevScreen, SuctionD
         frame = ttk.LabelFrame(parent, text="키보드 모드 (팔 · 레일 · 흡착)")
         frame.pack(fill="x", padx=10, pady=4)
         r1 = ttk.Frame(frame); r1.pack(fill="x", padx=8, pady=6)
-        self.kb_button = ttk.Button(r1, text="키보드 모드 시작", width=18, command=self._toggle_keyboard)
+        self.kb_button = ttk.Button(r1, text="키보드 모드 시작", width=18, style="Accent.TButton", command=self._toggle_keyboard)
         self.kb_button.pack(side="left", padx=4)
         ttk.Label(r1, text="레일 step (mm)").pack(side="left", padx=(16, 4))
         self.kb_rail_step = tk.StringVar(value="100")
@@ -1994,16 +2026,16 @@ class IntegratedDevScreen(ArmDevScreen, CameraDevScreen, RailDevScreen, SuctionD
         self.kb_rail_goto = tk.StringVar(value="600")
         ttk.Entry(r1, textvariable=self.kb_rail_goto, width=6).pack(side="left")
         ttk.Label(r1, text="팔 속도는 Arm 탭의 '팔 속도 (deg/s)' · 실물/시뮬은 '실물 연동' 체크",
-                  foreground="#666").pack(side="left", padx=12)
+                  style="Muted.TLabel").pack(side="left", padx=12)
 
         # 키 입력을 받는 영역 — 모드 시작 시 여기로 포커스 (입력칸에 쓰는 키와 겹치지 않게)
-        self.kb_pad = tk.Frame(frame, takefocus=1, highlightthickness=2, highlightcolor="#2a7a2a",
-                               highlightbackground="#bbbbbb")
+        self.kb_pad = tk.Frame(frame, takefocus=1, highlightthickness=2, highlightcolor=COLOR_OK,
+                               highlightbackground="#d0d0d0")
         self.kb_pad.pack(fill="x", padx=8, pady=(0, 6))
         self.kb_pad.bind("<Button-1>", lambda _e: self.kb_pad.focus_set())
         ttk.Label(self.kb_pad, textvariable=self.kb_status, font=(MONO_FONT, 11)).pack(anchor="w", padx=6, pady=(4, 0))
         ttk.Label(self.kb_pad, textvariable=self.kb_joints, font=(MONO_FONT, 10)).pack(anchor="w", padx=6)
-        ttk.Label(self.kb_pad, text=self.KB_HELP, foreground="#555", wraplength=760,
+        ttk.Label(self.kb_pad, text=self.KB_HELP, style="Muted.TLabel", wraplength=760,
                   justify="left").pack(anchor="w", padx=6, pady=(2, 6))
         self._kb_update_status()
 
@@ -2334,6 +2366,7 @@ def main():
     root.title("ManiBox")
     root.geometry("1000x720+120+60")
     root.minsize(1000, 720)
+    _apply_theme(root)
     _apply_fonts(root)
     _apply_icon(root)
 

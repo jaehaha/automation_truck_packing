@@ -21,3 +21,5 @@ dependencies:
       # 아두이노 시리얼 (RealRail, RealSuction) + ArUco 비전 (RealCamera)
       - pyserial
       - opencv-contrib-python
+      # GUI 테마 (gui.py, Sun Valley ttk — 없으면 기본 테마로 뜬다)
+      - sv-ttk
