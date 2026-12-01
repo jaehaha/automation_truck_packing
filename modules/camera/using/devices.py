@@ -4,7 +4,7 @@ USB 허브가 리셋되거나 케이블을 다시 꽂으면 커널이 /dev/video
 그래서 GUI·설정에는 번호 대신 키 "<USB 제품명>|<시리얼>|if<인터페이스>|<노드 index>" 를 저장하고,
 쓸 때마다 resolve() 로 현재 번호를 찾는다. 같은 제품이 두 대면 시리얼로 구분된다 (시리얼이 없으면 먼저 찾은 것).
 
-  python modules/camera/devices.py      # 지금 보이는 카메라 목록
+  python modules/camera/using/devices.py      # 지금 보이는 카메라 목록
 """
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 _SYS = Path("/sys/class/video4linux")
-CONFIG_PATH = Path(__file__).resolve().parent / "camera_config.json"
+CONFIG_PATH = Path(__file__).resolve().parents[1] / "camera_config.json"
 _VIDIOC_QUERYCAP = 0x80685600          # _IOR('V', 0, struct v4l2_capability[104])
 _CAP_VIDEO_CAPTURE = 0x00000001
 _CAP_DEVICE_CAPS = 0x80000000

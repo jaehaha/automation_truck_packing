@@ -1,0 +1,33 @@
+{
+ "note": "적재·하차 사이클 설정 (읽는 코드: manager/cycle.py, 채우는 방법: manager/cycle.md). null 은 아직 확정하지 않은 값 — 사이클에 필요한 값이 null 이면 시작하지 않는다. 확인: python manager/cycle.py check. 관절 행은 [J1..J6] deg (GUI 키보드 모드에서 Enter 로 기록한 값을 옮겨 적는다). 레일은 아두이노 mm (0 = 투입 쪽 끝).",
+
+ "rail_offset_mm": null,
+ "move_rail_with_arm": true,
+ "grip_settle_s": 1.0,
+ "release_settle_s": 0.5,
+
+ "buffer": {
+  "rail_mm": 0,
+  "wait_s": 30
+ },
+
+ "motions": {
+ },
+
+ "slots": {
+ },
+
+ "assign": {
+  "0": null, "1": null, "2": null, "3": null, "4": null,
+  "5": null, "6": null, "7": null, "8": null, "9": null,
+  "10": null, "11": null, "12": null, "13": null, "14": null,
+  "15": null, "16": null, "17": null, "18": null, "19": null,
+  "20": null, "21": null, "22": null, "23": null, "24": null
+ },
+
+ "unload_drop": {
+  "rail_mm": null,
+  "place": null,
+  "clear_wait_s": 0
+ }
+}

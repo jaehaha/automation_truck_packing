@@ -29,7 +29,7 @@
 | 쪽 | 쓰는 함수 |
 |---|---|
 | [`manager/main.py`](../../manager/main.py) | `mw_to_cf()` — Packing goal 을 CF 로 기록 |
-| [`modules/camera/camera.py`](../camera/camera.py) | `cam_to_cf()`, `OVERVIEW_CAM_IN_CF` — ArUco 검출 결과 CF 로 |
+| [`modules/camera/camera.py`](../camera/using/camera.py) | `cam_to_cf()`, `OVERVIEW_CAM_IN_CF` — ArUco 검출 결과 CF 로 |
 | [`modules/rail/rail.py`](../rail/rail.py) | (추후) `rail_mm_to_cf_x()` — 아두이노 레일 mm → CF x |
 | [`modules/arm/arm.py`](../arm/arm.py) | (추후) `eef_to_cf()` — Piper EEF → CF |
 

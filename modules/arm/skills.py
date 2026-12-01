@@ -17,6 +17,7 @@ manager/actions.py 가 이들을 순서대로 호출해 전체 사이클을 구�
 from __future__ import annotations
 
 import math
+import os
 import sys
 import time
 from pathlib import Path
@@ -24,9 +25,15 @@ from pathlib import Path
 import numpy as np
 
 if __package__:
-    from .arm import MotionFault, joint_frames
+    from .arm import JOINT_HI, JOINT_LO, MotionFault, joint_frames
+    from .teleop import LIMITS_DEG      # 키보드 모드와 같은 한계 (모델 한계에서 1° 여유)
 else:
-    from arm import MotionFault, joint_frames
+    from arm import JOINT_HI, JOINT_LO, MotionFault, joint_frames
+    from teleop import LIMITS_DEG
+
+# cuRobo (solve_ik) 가 쓰는 torch.compile 은 작업 프로세스를 spawn 하며 실행 스크립트(__main__)를 다시 돌린다
+# (GUI 작업 스크립트 = 팔 동작이 두 번). 끄면 첫 IK 도 40 s → 4 s. torch 를 처음 불러오기 전에 정해야 한다.
+os.environ["TORCHDYNAMO_DISABLE"] = "1"
 
 HERE = Path(__file__).resolve().parent              # modules/arm/
 MODULES_DIR = HERE.parent                           # modules/
@@ -38,8 +45,8 @@ import transform as cf                              # noqa: E402
 
 # ===== 사용자 보정값 (실측·녹화로 채워 넣기) — 전부 CF 기준 m =====
 
-# 마커 중심으로부터 "맞춰야 하는" offset (호버 위치) — 지금은 쓰는 곳 없음 (align 은 target_marker.json 을 따른다)
-ALIGN_OFFSET_PACK_Z: float = 0.020     # 집기 전 상자 윗면 위 20 mm 에 호버
+# 접촉 전에 멈추는 호버 높이 (PACK_Z 는 align_real 이 쓴다)
+ALIGN_OFFSET_PACK_Z: float = 0.020     # 접촉 자세에서 위로 20 mm 에 호버
 ALIGN_OFFSET_UNPACK_X: float = 0.020   # 꺼내기 전 상자 옆면 앞 20 mm 에 호버
 
 # 호버 뒤 "접촉까지 이동" 하는 양 (흡착 ON 직전 자세) — 지금은 쓰는 곳 없음
@@ -98,6 +105,7 @@ def mv_pos(robot, speed: float = 0.3):
 
 REAL_MAX_SPEED_DEG_S = 150.0  # 실물 이동 허용 최대 관절 속도 (임시 상향 — 실물 검증 전)
 REAL_TRACKING_TOL_DEG = 3.0  # 명령-실측 허용 오차 기본값 (run_cartesian_test 와 같은 기준)
+REAL_LIMIT_SLACK_DEG = 0.5   # 출발 자세의 실측이 관절 한계를 이만큼까지 넘는 것은 한계 위로 본다
 REAL_TRACKING_LAG_S = 0.15   # 허용할 추종 지연 시간 (s). 50 deg/s 실측 지연 약 0.11 s + 여유
 
 
@@ -113,6 +121,10 @@ def _move_real(arm, goal_deg, on_feedback=None, speed_deg_s: float = 30.0, name:
     acceleration_deg_s2 = speed_deg_s
     period = .05   # 명령 주기 — 늘리면 목표가 한 번에 크게 뛰어 움직임이 끊긴다. 오차 여유는 REAL_TRACKING_LAG_S 로
     start = arm.ready()
+    lo, hi = np.degrees(JOINT_LO), np.degrees(JOINT_HI)
+    if np.all(start > lo - REAL_LIMIT_SLACK_DEG) and np.all(start < hi + REAL_LIMIT_SLACK_DEG):
+        # 한계에 붙어 멈춘 팔은 실측이 한계를 0.0x° 넘기도 한다 → 한계 위에서 출발한 것으로 본다 (안 그러면 어떤 동작도 못 함)
+        start = np.clip(start, lo, hi)
     goal = np.array(goal_deg, dtype=float)
     joint_frames(start)
     joint_frames(goal)
@@ -204,7 +216,7 @@ APPROACH_TO_BUFFER_PATH_DEG = np.array([
 CUROBO_ROBOT_YML = HERE / "curobo" / "piper.yml"
 TARGET_MARKER = MODULES_DIR / "camera" / "target_marker.json"
 ALIGN_SPEED_DEG_S = 15.0      # align 은 호출 측 속도와 상관없이 항상 이 관절 속도로 움직인다
-IK_MAX_JUMP_DEG = 60.0        # IK 해가 관측 자세에서 이보다 크게 벗어나면 (팔꿈치 뒤집힘 등) 거부
+IK_MAX_JUMP_DEG = 60.0        # IK 해가 기준 자세에서 이보다 크게 벗어나면 (팔꿈치 뒤집힘 등) 거부
 # ↓ 실측 보정값 — 채우기 전에는 align 이 동작하지 않고 오류를 낸다 (추정값으로 움직이지 않게)
 T_FLANGE_CAM = None           # 4x4, 플랜지(link6) → 손목 카메라(OpenCV: z 전방, y 아래). hand-eye 보정 결과
 
@@ -232,7 +244,7 @@ def flange_pose(q_deg) -> np.ndarray:
 
 def _marker_in_cam(corners, T_base_flange, size_m, K, dist) -> np.ndarray:
     """마커 네 코너 픽셀 → 카메라 기준 마커 4x4. 윗면은 위를 향한다는 사실로 평면 마커 해 두 개 중 하나를 고른다."""
-    sys.path.insert(0, str(MODULES_DIR / "camera"))
+    sys.path.insert(0, str(MODULES_DIR / "camera" / "using"))
     import aruco_utils as au
 
     up_in_cam = (T_base_flange @ T_FLANGE_CAM)[:3, :3].T @ np.array([0.0, 0.0, 1.0])
@@ -271,13 +283,16 @@ def solve_ik(T_base_flange, q_ref_deg) -> np.ndarray:
     goal = Pose(position=torch.tensor([T_base_flange[:3, 3]], device="cuda", dtype=torch.float32),
                 quaternion=torch.tensor([_rot_to_quat_wxyz(T_base_flange[:3, :3])], device="cuda",
                                         dtype=torch.float32))
-    result = _IK.solve_pose(GoalToolPose.from_poses({_IK.tool_frames[0]: goal}, num_goalset=1))
-    if not bool(result.success.any()):
+    result = _IK.solve_pose(GoalToolPose.from_poses({_IK.tool_frames[0]: goal}, num_goalset=1), return_seeds=32)
+    ok = result.success.detach().cpu().numpy().reshape(-1)
+    solutions = np.degrees(result.js_solution.position.detach().cpu().numpy().reshape(len(ok), -1)[:, :6])[ok]
+    if not len(solutions):
         raise MotionFault("align: IK 해 없음 (목표가 작업 범위 밖이거나 관절 한계).")
-    q_deg = np.degrees(result.js_solution.position.detach().cpu().numpy().reshape(-1)[:6])
+    # 같은 플랜지 자세에 관절 해가 여럿 → 기준 자세에 가장 가까운 것
+    q_deg = solutions[np.abs(solutions - np.asarray(q_ref_deg, float)).max(axis=1).argmin()]
     jump = np.abs(q_deg - np.asarray(q_ref_deg, float))
     if jump.max() > IK_MAX_JUMP_DEG:
-        raise MotionFault(f"align: IK 해가 관측 자세에서 J{int(jump.argmax()) + 1} "
+        raise MotionFault(f"align: IK 해가 기준 자세에서 J{int(jump.argmax()) + 1} "
                           f"{jump.max():.0f}° 벗어나 거부합니다 (다른 자세 해일 가능성).")
     return q_deg
 
@@ -285,7 +300,7 @@ def solve_ik(T_base_flange, q_ref_deg) -> np.ndarray:
 def plan_align(frame_bgr, K, dist, q_obs_deg, marker_size_m) -> tuple[int, np.ndarray]:
     """관측 영상 + 관측 자세 → (마커 ID, 목표 관절각 [deg]). 팔은 움직이지 않는다."""
     import json
-    sys.path.insert(0, str(MODULES_DIR / "camera"))
+    sys.path.insert(0, str(MODULES_DIR / "camera" / "using"))
     import aruco_utils as au
 
     if T_FLANGE_CAM is None:
@@ -341,38 +356,145 @@ def align(robot, speed: float = 0.3):
     robot.follow([np.r_[state.rail, np.radians(q)] for q in (q_obs_deg, q_goal)], speed=speed)
 
 
-def _wrist_frame():
-    """실물 손목 카메라 (camera_config.json 의 roles.wrist) 한 장 → (frame_bgr, K, dist, 마커 크기 함수)."""
-    import cv2
-    sys.path.insert(0, str(MODULES_DIR / "camera"))
-    import devices
-    from preview import PreviewAnnotator
+# ---------- align (실물): 손목 카메라의 마커가 target_marker.json 의 코너 픽셀과 겹칠 때까지 관절을 조금씩 ----------
+# 카메라 보정 (K, hand-eye) 도 IK 도 쓰지 않는다. 먼저 관절마다 ALIGN_PROBE_DEG 씩 움직여 보며
+# "관절 1° → 마커 코너가 몇 px 움직이나" 를 재고, 그걸로 오차를 줄이는 쪽으로 이동 → 다시 보고 → 반복.
+ALIGN_TOL_PX = 2.0          # 코너 평균 거리가 이 안이면 완료
+ALIGN_MAX_ITERS = 20
+ALIGN_PROBE_DEG = 1.0       # 처음에 관절마다 움직여 보는 양
+ALIGN_MAX_STEP_DEG = 3.0    # 한 번에 움직이는 관절 최대 각도
+ALIGN_MAX_TOTAL_DEG = 30.0  # 시작 자세에서 이보다 멀어지면 중단 (엉뚱한 쪽으로 가는 것 방지)
 
+
+def servo_to_marker(read_q, move_to, see, target_px, limits_deg=None) -> np.ndarray:
+    """see() → 지금 마커 코너 (4,2) px. 코너가 target_px 에 겹칠 때까지 move_to(관절각 deg). 최종 관절각 반환.
+    limits_deg = (하한[6], 상한[6]) 을 주면 그 안에서만 움직인다."""
+    from scipy.optimize import lsq_linear
+
+    lo, hi = (np.full(6, -np.inf), np.full(6, np.inf)) if limits_deg is None else limits_deg
+    target = np.asarray(target_px, float).ravel()
+    q0 = np.clip(np.asarray(read_q(), float), lo, hi)
+    move_to(q0)   # 한계 밖에 걸쳐 있으면 먼저 안으로 (보통은 제자리)
+    c0 = np.asarray(see(), float).ravel()
+    J = np.zeros((8, 6))
+    for j in range(6):
+        q = q0.copy()
+        probe = ALIGN_PROBE_DEG if q[j] + ALIGN_PROBE_DEG <= hi[j] else -ALIGN_PROBE_DEG   # 상한에 붙어 있으면 반대쪽으로
+        q[j] += probe
+        move_to(q)
+        J[:, j] = (np.asarray(see(), float).ravel() - c0) / probe
+    move_to(q0)
+    q, c = np.asarray(read_q(), float), np.asarray(see(), float).ravel()
+    for i in range(ALIGN_MAX_ITERS):
+        err = c - target
+        px = float(np.mean(np.linalg.norm(err.reshape(4, 2), axis=1)))
+        print(f"[align] {i}: 마커 오차 {px:.1f} px", flush=True)
+        if px <= ALIGN_TOL_PX:
+            return q
+        # 관절 한계와 한 번 이동량 안에서 오차를 가장 줄이는 dq — 한계에 걸린 관절 몫은 다른 관절이 맡는다
+        dq = lsq_linear(J, -err, bounds=(np.maximum(lo - q, -ALIGN_MAX_STEP_DEG),
+                                         np.minimum(hi - q, ALIGN_MAX_STEP_DEG))).x
+        if np.abs(q + dq - q0).max() > ALIGN_MAX_TOTAL_DEG:
+            raise MotionFault(f"align: 시작 자세에서 {ALIGN_MAX_TOTAL_DEG:g}° 넘게 벗어나 중단 (목표 마커가 너무 멀거나 다른 모습).")
+        move_to(q + dq)
+        q_new, c_new = np.asarray(read_q(), float), np.asarray(see(), float).ravel()
+        moved = q_new - q
+        if moved @ moved > 1e-6:   # 실제 움직임으로 "관절 → 픽셀" 관계를 고친다 (Broyden)
+            J += np.outer(c_new - c - J @ moved, moved) / (moved @ moved)
+        q, c = q_new, c_new
+    raise MotionFault(f"align: {ALIGN_MAX_ITERS}번 안에 {ALIGN_TOL_PX:g} px 안으로 못 맞췄습니다.")
+
+
+UP_IN_BASE = np.array([0.0, 0.0, -1.0])   # PiPER 는 캐리지 아래에 뒤집혀 달려 있다 → 위쪽 = base_link -z
+
+
+def contact_flange_goals(T_view, T_view_saved, T_contact_saved) -> tuple[np.ndarray, np.ndarray]:
+    """지금 관측 자세의 플랜지 + 가르칠 때의 관측·접촉 플랜지 (전부 base_link 4x4) → (호버, 접촉) 플랜지 목표.
+
+    마커가 저장 때와 똑같이 보이면 플랜지와 마커의 상대 위치도 저장 때와 같다 → 가르칠 때
+    "관측 → 접촉" 으로 플랜지가 움직인 만큼을 지금 자세에 그대로 얹으면 컵이 같은 곳에 닿는다 (카메라 불필요).
+    호버는 접촉 자세에서 위로 ALIGN_OFFSET_PACK_Z — 옆으로 긁지 않고 수직으로 내려가게.
+    """
+    contact = T_view @ np.linalg.inv(T_view_saved) @ T_contact_saved
+    hover = contact.copy()
+    hover[:3, 3] += UP_IN_BASE * ALIGN_OFFSET_PACK_Z
+    return hover, contact
+
+
+class NoMarker(MotionFault):
+    """align: 기다려도 손목 카메라에 (찾는) 마커가 안 보인다 — 팔은 아직 움직이지 않았다."""
+
+
+def align_real(arm, on_feedback=None, speed_deg_s: float = 30.0, expect_id: int | None = None, wait_s: float = 0.0):
+    """align 의 실물판 — 손목 카메라 마커가 저장해 둔 모습 (Shift, target_marker.json) 과 겹칠 때까지 이동한 뒤,
+    접촉 자세 (Ctrl+Shift) 를 가르쳐 뒀으면 카메라 없이 호버 → 접촉까지 간다 (cuRobo IK).
+    arm 은 이미 enable 상태여야 한다. 손목 카메라를 직접 여므로 GUI 미리보기는 호출 전에 놓아야 한다.
+    speed_deg_s 는 무시하고 항상 ALIGN_SPEED_DEG_S.
+
+    expect_id: 주면 그 ID 의 마커만 따라간다 (옆 상자 마커로 가지 않게). None 이면 가장 크게 보이는 마커.
+    wait_s: 움직이기 전에 마커가 보일 때까지 기다리는 시간. 그래도 안 보이면 NoMarker.
+    맞춘 마커의 ID 를 돌려준다 (manager/cycle.py 가 상자를 알아보는 데 쓴다)."""
+    import json
+    import cv2
+    sys.path.insert(0, str(MODULES_DIR / "camera" / "using"))
+    import aruco_utils as au
+    import devices
+
+    if not TARGET_MARKER.exists():
+        raise MotionFault(f"align: 목표 마커가 없습니다 — 실물 키보드 모드에서 Shift 로 저장하세요 ({TARGET_MARKER.name}).")
+    saved = json.loads(TARGET_MARKER.read_text(encoding="utf-8"))
     dev = devices.resolve(devices.saved_key("wrist") or "")
     capture = devices.open_capture(cv2, dev, devices.capture_size("wrist")) if dev is not None else None
     if capture is None:
         raise MotionFault("align: 손목 카메라를 열 수 없습니다 (GUI 에서 wrist 카메라 선택·USB 연결 확인).")
-    try:
-        for _ in range(5):   # 열자마자의 프레임은 노출이 안 맞거나 오래된 것일 수 있다
+    detector = au.make_detector()
+    target_id = [expect_id]   # None 이면 처음 본 가장 큰 마커로 정해, 이후에는 그 마커만 따라간다
+
+    def see():
+        for _ in range(4):   # 버퍼에 남은, 움직이기 전 프레임을 버린다
             ok, frame = capture.read()
+        if not ok:
+            raise MotionFault("align: 손목 카메라에서 프레임을 못 가져왔습니다.")
+        if [frame.shape[1], frame.shape[0]] != saved["image_size"]:
+            raise MotionFault(f"align: 영상 크기 {frame.shape[1]}x{frame.shape[0]} 가 목표 저장 때 {saved['image_size']} 와 다릅니다.")
+        found = au.detect(detector, frame)
+        if target_id[0] is None and found:
+            target_id[0] = max(found, key=lambda i: au.side_px(found[i])[1])   # 가장 크게 보이는 마커
+        if target_id[0] not in found:
+            raise NoMarker("align: 손목 카메라에 마커가 안 보입니다." if target_id[0] is None else
+                           f"align: 손목 카메라에 마커 ID{target_id[0]} 가 안 보입니다 (보이는 ID: {sorted(found)}).")
+        return found[target_id[0]]
+
+    try:
+        deadline = time.monotonic() + float(wait_s)
+        while True:   # 팔을 움직이기 전에 마커가 보이는지부터 (투입을 기다리는 동안 여기서 머문다)
+            try:
+                see()
+                break
+            except NoMarker:
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.2)
+        print(f"[align] 마커 ID{target_id[0]}", flush=True)
+        try:
+            q = servo_to_marker(arm.read, lambda q: _move_real(arm, q, on_feedback, ALIGN_SPEED_DEG_S, name="align"),
+                                see, saved["corners_px"], (LIMITS_DEG[:, 0], LIMITS_DEG[:, 1]))
+        except NoMarker as lost:   # 움직이기 시작한 뒤에 놓친 것은 "상자 없음" 이 아니라 오류다
+            raise MotionFault(f"align: 맞추는 도중 마커를 놓쳤습니다 — {lost}") from None
     finally:
         capture.release()
-    if not ok:
-        raise MotionFault("align: 손목 카메라에서 프레임을 못 가져왔습니다.")
-    config = PreviewAnnotator("wrist")
-    config._intrinsics(frame.shape[1], frame.shape[0])   # 보정된 K 를 캡처 해상도에 맞춘다
-    K = None if config.k_note else config.K              # HFOV 추정 K 로는 움직이지 않는다
-    return frame, K, config.dist, lambda marker_id: config.marker_size_by_id.get(marker_id, config.marker_size)
-
-
-def align_real(arm, on_feedback=None, speed_deg_s: float = 30.0):
-    """align 의 실물판 — 손목 카메라 한 장으로 IK 를 풀어 목표 자세로 (arm 은 이미 enable 상태여야 함).
-    손목 카메라를 직접 여므로 GUI 미리보기는 호출 전에 놓아야 한다. speed_deg_s 는 무시하고 항상 ALIGN_SPEED_DEG_S."""
-    q_obs_deg = arm.read()
-    frame, K, dist, size = _wrist_frame()
-    marker_id, q_goal = plan_align(frame, K, dist, q_obs_deg, size)
-    print(f"[align] 마커 ID{marker_id} · 목표 {np.round(q_goal, 1)} · {ALIGN_SPEED_DEG_S:g} deg/s", flush=True)
-    _move_real(arm, q_goal, on_feedback, ALIGN_SPEED_DEG_S, name="align")
+    if "contact_q_deg" not in saved:
+        print(f"[align] 관측 자세까지 완료 · {np.round(q, 1)} (접촉 자세가 없음 — 컵을 마커에 댄 뒤 Ctrl+Shift 로 저장)",
+              flush=True)
+        return target_id[0]
+    hover, contact = contact_flange_goals(flange_pose(q), flange_pose(saved["q_deg"]), flange_pose(saved["contact_q_deg"]))
+    q_ref = q + np.asarray(saved["contact_q_deg"], float) - np.asarray(saved["q_deg"], float)   # 가르칠 때와 비슷한 팔 모양
+    q_hover, q_contact = solve_ik(hover, q_ref), solve_ik(contact, q_ref)
+    print(f"[align] 호버 {np.round(q_hover, 1)} · 접촉 {np.round(q_contact, 1)}", flush=True)
+    _move_real(arm, q_hover, on_feedback, ALIGN_SPEED_DEG_S, name="align 호버")
+    _move_real(arm, q_contact, on_feedback, ALIGN_SPEED_DEG_S, name="align 접촉")
+    print(f"[align] 접촉 완료 · {np.round(q_contact, 1)}", flush=True)
+    return target_id[0]
 
 
 def approach_to_buffer_real(arm, on_feedback=None, speed_deg_s: float = 30.0):

@@ -1,5 +1,5 @@
 {
- "note": "ArUco 마커 ID(0~24, aruco_5x5_70mm_5x5_50.pdf) → 상자 정보. unload_order = id // 5 (하차 순서, 0 이 가장 먼저 내림), size_index = id % 5 (크기 종류). 정확한 크기는 sizes 의 size_mm [가로 L, 세로 W, 높이 H] 에 채운다 (null = 아직 미입력). size_index 0~4 = 상자 번호(box_no) 1~5. 읽는 코드: manager/boxes.py 의 MarkerTable.",
+ "note": "ArUco 마커 ID(0~24, DICT_5X5_50, 50 mm) → 상자 정보. unload_order = id // 5 (하차 순서, 0 이 가장 먼저 내림), size_index = id % 5 (크기 종류). 정확한 크기는 sizes 의 size_mm [가로 L, 세로 W, 높이 H] 에 채운다 (null = 아직 미입력). size_index 0~4 = 상자 번호(box_no) 1~5. 읽는 코드: manager/boxes.py 의 MarkerTable.",
  "sizes": {
   "0": {"size_mm": [80, 80, 100], "box_no": 1},
   "1": {"size_mm": [160, 80, 80], "box_no": 2},

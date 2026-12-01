@@ -1,0 +1,101 @@
+"""좌표 (X, Y, Z) → 5제약 IK → 레일 위치 역산 → 삽입 경로. MuJoCo 없이 쓴다 (GUI sim/실물 작업, goto.py, sim/demo.py 공용).
+
+    plan(X, Y, Z, calib, log) → (s_mm, rows_deg) 또는 None
+      rows_deg: pre-place(접촉면 −pre_mm) 부터 목표까지 step_mm 간격의 관절 행 [J1..J6] deg
+    calib: load_calib() (실물, calib.json) 또는 SIM_CALIB (MuJoCo 모델값)
+
+lookup(unfixed_rail/test/rail_ik.npz) 은 베이스 좌표·공구 160 mm 기준이라 (Y, Z) → 베이스 (y, z) 변환과 s 계산에만 보정값이 들어간다.
+벽 검사(common.inside_walls) 는 베이스 기준 고정 치수 (폭 ±240, 바닥 620 아래) 그대로다.
+"""
+import json
+import sys
+from pathlib import Path
+
+import numpy as np
+from scipy.optimize import least_squares
+
+HERE = Path(__file__).resolve().parent
+sys.path[:0] = [str(HERE.parent / "fixed_rail"), str(HERE.parent / "unfixed_rail" / "test")]
+import common as C                      # noqa: E402  FK, 치수, 벽 검사 (베이스 좌표)
+import rail_ik as RK                    # noqa: E402  5제약 IK (res5, pin_solve, sigma_min, contact_of)
+
+CALIB_PATH = HERE / "calib.json"
+LOOK = np.load(HERE.parent / "unfixed_rail" / "test" / "rail_ik.npz")
+SIM_CALIB = dict(base_x0_mm=210, base_y_mm=280, base_z_mm=672, tcp_mm=147.5, rail_mm=[0, 1000], pre_mm=40, step_mm=5)  # manibox 모델값
+
+
+def load_calib(path=CALIB_PATH) -> dict:
+    d = json.loads(Path(path).read_text(encoding="utf-8"))
+    missing = [k for k in SIM_CALIB if k not in d]
+    if missing:
+        raise ValueError(f"{path}: 빠진 값 {missing}")
+    return d
+
+
+def candidates(X, Y, Z, calib, log):
+    """→ [(s_mm, q_rad, contact_x_mm), …] 좋은 순. lookup 칸의 해를 seed 로 정확한 (y, z, R) 을 다시 푼다."""
+    yb, zb = (calib["base_y_mm"] - Y) / 1000.0, (calib["base_z_mm"] - Z) / 1000.0            # 베이스 좌표 [m]
+    iy = int(np.abs(LOOK["ys"] - yb * 1000).argmin()); ih = int(np.abs(C.FLOOR_DOWN - zb * 1000 - LOOK["hs"]).argmin())
+    offs, ok_wall, sig, qg = LOOK["offs"], LOOK["ok_wall"][iy, ih], LOOK["sigma"][iy, ih], LOOK["q_grid"][iy, ih]
+    lo, hi = calib["rail_mm"]
+    s_of = lambda off: X - calib["base_x0_mm"] - (off - C.TOOL_LEN + calib["tcp_mm"])      # 접촉x 는 공구 160 기준 → 실제 tcp 로 환산
+    win = np.array([lo <= s_of(o) <= hi for o in offs])
+    cand = ok_wall & win
+    margin = cand & np.r_[False, False, ok_wall[:-2]]                                       # −50 mm 격자점도 벽 안 = 삽입 여유
+    order = np.argsort(-np.where(margin, sig + 1, np.where(cand, sig, -1)))
+    out = []
+    for k in order:
+        if not cand[k]:
+            break
+        r = least_squares(RK.res5, qg[k], args=(np.array([yb, zb]),), bounds=(C.JOINT_LO, C.JOINT_HI), xtol=1e-10, ftol=1e-10)
+        q = r.x
+        if not RK.converged(q, np.r_[np.nan, yb, zb]) or not C.inside_walls(C.fk(q))[0]:
+            continue
+        cx = RK.contact_of(q)[0][0] * 1000
+        s = s_of(cx)
+        if lo <= s <= hi:
+            out.append((s, q, cx))
+    log.append(f"  lookup 칸 (y {LOOK['ys'][iy]:+d}, h {LOOK['hs'][ih]}) → 후보 {len(out)} 개 (레일 창 안·벽 안·재풀이 성공)"
+               + (f", 1순위 접촉x {out[0][2]:+.1f} mm, s = {out[0][0]:.0f} mm, σ_min {RK.sigma_min(out[0][1]):.4f}" if out else " → 해 없음"))
+    return out
+
+
+def plan(X, Y, Z, calib, log):
+    """→ (s_mm, rows_deg [pre-place … 목표]) 또는 None. 삽입 경로(레일 고정, 접촉면 −pre → 0) 가 이어 풀리는 첫 후보."""
+    yb, zb = (calib["base_y_mm"] - Y) / 1000.0, (calib["base_z_mm"] - Z) / 1000.0
+    pre, step = calib["pre_mm"] / 1000.0, calib["step_mm"] / 1000.0
+    n_need = int(round(pre / step)) + 1
+    for s, q, off in candidates(X, Y, Z, calib, log):
+        path, qk = [], q
+        for dx in np.arange(-pre, 1e-9, step)[::-1]:
+            qk = RK.pin_solve(qk, np.array([off / 1000.0 + dx, yb, zb]))
+            if qk is None or not C.inside_walls(C.fk(qk))[0]:
+                break
+            path.append(qk)
+        if len(path) == n_need:
+            rows = np.degrees(path[::-1])
+            jumps = np.abs(np.diff(rows, axis=0)).max(1)
+            log.append(f"  채택 접촉x {off:+.1f} mm, s = {s:.0f} mm, 삽입 {len(rows)} 행, 관절 점프 최대 {jumps.max():.1f}°")
+            return float(s), rows
+        log.append(f"  접촉x {off:+.1f}: 삽입 경로 이어 풀기 실패 ({len(path)} 점) → 다음 후보")
+    return None
+
+
+def check_path(free, waypoints, held=-1):
+    """관절 보간 경로의 충돌 검사. free(q7) 는 Stacker.free. → 처음 걸린 구간 번호 또는 None."""
+    for i, (a, b) in enumerate(zip(waypoints[:-1], waypoints[1:])):
+        a, b = np.asarray(a, float), np.asarray(b, float)
+        n = int(max(2, np.ceil(abs(b[0] - a[0]) / 0.01), np.ceil(np.abs(b[1:] - a[1:]).max() / 0.03))) + 1
+        if not all(free(a + (b - a) * t, held) for t in np.linspace(0, 1, n)[1:]):
+            return i
+    return None
+
+
+if __name__ == "__main__":
+    a = [float(v) for v in sys.argv[1:4]]
+    calib = SIM_CALIB if "--sim" in sys.argv else load_calib()
+    log = []
+    p = plan(*a, calib, log)
+    print("\n".join(log))
+    if p:
+        print(f"s = {p[0]:.1f} mm\npre-place q = {np.round(p[1][0], 1).tolist()}\n목표 q = {np.round(p[1][-1], 1).tolist()}")

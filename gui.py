@@ -40,7 +40,7 @@ from pathlib import Path
 from tkinter import ttk, scrolledtext, messagebox, filedialog
 
 from modules.arm.can_link import CanInterfaceDown, FEEDBACK_IDS, PiperCanLink
-from modules.camera import devices as camdev
+from modules.camera.using import devices as camdev
 
 ROOT = Path(__file__).resolve().parent
 IS_MAC = sys.platform == "darwin"
@@ -410,6 +410,7 @@ class Screen:
             ttk.Button(bar, text="← 뒤로", width=10,
                        command=lambda: self.nav.go(back_to)).pack(side="left")
         ttk.Label(bar, text=title, font=(UI_FONT, 16, "bold")).pack(side="left", padx=20)
+        return bar
 
     # ---------- 공통: 로그 영역 ----------
     def make_log(self, parent=None, height=12) -> scrolledtext.ScrolledText:
@@ -679,8 +680,8 @@ class Navigator:
 
     def _capture_camera(self, cv2, role, key, stop):
         """장치 키로 카메라를 찾아 연다. 끊기면 (USB 허브 리셋 등) 놓아 주고, 다시 나타나면 자동 재연결."""
-        try:   # modules/camera/preview.py — 검출 + 거리 + CF 좌표 (설정: modules/camera/camera_config.json)
-            sys.path.insert(0, str(ROOT / "modules" / "camera"))
+        try:   # modules/camera/using/preview.py — 검출 + 거리 + CF 좌표 (설정: modules/camera/camera_config.json)
+            sys.path.insert(0, str(ROOT / "modules" / "camera" / "using"))
             from preview import PreviewAnnotator
             annotator = PreviewAnnotator(role)
         except Exception as error:   # 설정 파일 오류 등 — 미리보기는 계속
@@ -1150,6 +1151,7 @@ class ArmDevScreen(Screen):
     # 실물 reset: 팔이 움직이기 시작하면 subprocess 가 이 줄을 찍고, GUI 가 레일에 MOVE 0 을 보낸다
     RAIL_RESET_MARKER = "[reset] 팔 이동 시작 · 레일 MOVE 0"
     PLAY_PREFIX = "[PLAY] "   # manager/test_play.py PLAY_PREFIX 와 같게 유지 (레일·흡착 요청 줄)
+    PLAY_JOBS = ("test_play", "pack_cycle", "unload_cycle", "goto_xyz")   # 레일·흡착을 [PLAY] 요청으로 GUI 에 맡기는 작업
 
     def build(self):
         self.root.title("개발자 — arm")
@@ -1184,6 +1186,11 @@ class ArmDevScreen(Screen):
                                         (row_b, "alignment(unpack)", "alignment_unpack")):
             ttk.Button(parent_row, text=label, width=18,
                        command=lambda f=func: self._call(f)).pack(side="left", padx=4, pady=2)
+        # 적재·하차 사이클 (manager/cycle.py) — 값은 manager/cycle.json, 확정할 것은 manager/cycle.md
+        row_c = ttk.Frame(fn); row_c.pack(fill="x", padx=8, pady=(0, 6))
+        for label, func in (("▶ 적재 사이클", "pack_cycle"), ("▶ 하차 사이클", "unload_cycle")):
+            ttk.Button(row_c, text=label, width=18,
+                       command=lambda f=func: self._call(f)).pack(side="left", padx=4, pady=2)
         ttk.Button(row_b, text="■ 중지", width=10,
                    command=self._stop_call).pack(side="left", padx=(12, 4), pady=2)
         ttk.Button(row_b, text="모터 해제", width=10,
@@ -1197,9 +1204,11 @@ class ArmDevScreen(Screen):
         self._play_rail = "idle"       # test play 레일 상태: idle / moving / done / 실패 이유
         self._play_wait = None         # GUI 답을 기다리는 요청: "rail" / "SUCTION ON" / "SUCTION OFF"
         self.use_real_call.trace_add("write", self._on_real_toggle)
-        ttk.Checkbutton(row2,
+        # 통합 제어 화면은 제목 옆(헤더 바)에, Arm 화면은 여기(row2)에 둔다
+        toggle_parent = getattr(self, "_real_toggle_bar", None) or row2
+        ttk.Checkbutton(toggle_parent,
                         text="실물 연동 (체크 해제 시 sim 만)",
-                        variable=self.use_real_call).pack(side="left")
+                        variable=self.use_real_call).pack(side="left", padx=(12, 0) if toggle_parent is not row2 else 0)
         # 팔 관절 속도 (deg/s) — 실물 mv_pos 는 그대로, sim/dual 동작은 follow 배율로 환산
         ttk.Label(row2, text="팔 속도 (deg/s)").pack(side="left", padx=(16, 4))
         self.arm_speed = tk.StringVar(value="100.0")
@@ -1216,14 +1225,14 @@ class ArmDevScreen(Screen):
             self.log_q.put(("warn", "중지할 동작이 없습니다."
                                     + (" (실물 미러링만 실행 중)" if self.runner.is_running() else "") + "\n"))
             return
-        if (self._rail_reset_job or self._job_kind == "test_play") and LINK.connected:
-            LINK.send("STOP")   # reset / test play 중 레일도 함께 정지 (흡착은 그대로 — 상자 낙하 방지)
+        if (self._rail_reset_job or self._job_kind in self.PLAY_JOBS) and LINK.connected:
+            LINK.send("STOP")   # reset / test play / 사이클 중 레일도 함께 정지 (흡착은 그대로 — 상자 낙하 방지)
         self.runner.stop()
 
     def on_output(self, text: str):
         if self._rail_reset_job and text.startswith(self.RAIL_RESET_MARKER) and self.runner.is_running():
             LINK.send("MOVE 0.000")
-        if self._job_kind == "test_play" and self.runner.is_running():
+        if self._job_kind in self.PLAY_JOBS and self.runner.is_running():
             self._play_on_line(text.strip())
 
     # ---------- test play: subprocess 의 레일·흡착 요청을 아두이노 연결로 처리 ----------
@@ -1313,6 +1322,14 @@ class ArmDevScreen(Screen):
         self._start_sim_job("mirror", robot_init="pass", call="while True: on_step(); time.sleep(.05)",
                             mirror=True)
 
+    def _release_wrist_preview(self):
+        """GUI 가 잡고 있는 wrist 카메라를 놓는다 (실물 align 이 같은 장치를 직접 열 수 있게)."""
+        worker = self.nav._camera_workers.get("wrist")
+        if worker is not None:
+            self.nav._stop_camera("wrist")
+            worker[1].join(2.0)
+            self.log_q.put(("note", "GUI wrist 카메라 연결을 해제하고 실행합니다.\n"))
+
     def _call(self, func: str, force_real: bool = False):
         """선택한 동작을 한 번 실행하고 시뮬레이션 화면에 표시."""
         if self._busy():
@@ -1333,12 +1350,12 @@ class ArmDevScreen(Screen):
         if use_real and func in real_skills and self.nav.can_link.mode_pending:
             self.log_q.put(("warn", f"CAN/MOVE_J 전환 결과를 확인한 뒤 {func}를 실행하세요.\n"))
             return
-        if use_real and func in ("reset", "test_play") and not LINK.connected:
+        if use_real and func in ("reset", *self.PLAY_JOBS) and not LINK.connected:
             self.log_q.put(("err", f"실물 {func} 은 레일·흡착도 함께 움직입니다 · 아두이노를 먼저 연결하세요 "
                                    "(상단 바의 Arduino 클릭).\n"))
             return
-        if use_real and func == "test_play" and self.nav.can_link.mode_pending:
-            self.log_q.put(("warn", "CAN/MOVE_J 전환 결과를 확인한 뒤 test play 를 실행하세요.\n"))
+        if use_real and func in self.PLAY_JOBS and self.nav.can_link.mode_pending:
+            self.log_q.put(("warn", f"CAN/MOVE_J 전환 결과를 확인한 뒤 {func} 를 실행하세요.\n"))
             return
         self._stop_mirror()
         self._rail_reset_job = use_real and func == "reset"
@@ -1359,6 +1376,27 @@ class ArmDevScreen(Screen):
             else:
                 robot_init = "import test_play\n    robot = Robot.sim(s.m, s.d, on_step=on_step)"
                 call = f"test_play.run_sim(robot, speed={follow_speed!r})"
+            self._start_sim_job(func, robot_init, call, mirror=use_real, stdin=use_real)
+            return
+        if func in ("pack_cycle", "unload_cycle"):
+            mode = func.split("_")[0]
+            self._play_rail, self._play_wait = "idle", None
+            if use_real:
+                self._release_wrist_preview()   # 사이클 안의 align 이 손목 카메라를 직접 연다
+                robot_init = (
+                    "import cycle\n"
+                    "    def show_joints(q_deg):\n"
+                    "        s.d.qpos[1:7] = np.radians(q_deg)\n"
+                    "        on_step()\n"
+                    "    def show_rail(mm):\n"
+                    "        s.d.qpos[0] = mm / 1000.0\n"
+                    "        on_step(force=True)"
+                )
+                call = (f"cycle.run_real({self.nav.can_interface!r}, {mode!r}, on_feedback=show_joints, "
+                        f"speed_deg_s={speed_deg_s!r}, on_rail=show_rail)")
+            else:
+                robot_init = "import cycle\n    robot = Robot.sim(s.m, s.d, on_step=on_step)"
+                call = f"cycle.run_sim(robot, {mode!r}, speed={follow_speed!r})"
             self._start_sim_job(func, robot_init, call, mirror=use_real, stdin=use_real)
             return
         if "alignment" in func:
@@ -1382,11 +1420,7 @@ class ArmDevScreen(Screen):
                 call = f"power_off_arm({channel!r}, on_feedback=show_joints, speed_deg_s={speed_deg_s!r})"
             else:
                 if func == "align":   # skills.align_real 이 손목 카메라를 직접 연다 → GUI 미리보기를 먼저 놓는다
-                    worker = self.nav._camera_workers.get("wrist")
-                    if worker is not None:
-                        self.nav._stop_camera("wrist")
-                        worker[1].join(2.0)
-                        self.log_q.put(("note", "GUI wrist 카메라 연결을 해제하고 실행합니다.\n"))
+                    self._release_wrist_preview()
                 call = (f"run_real_skill({channel!r}, {func!r}, on_feedback=show_joints, "
                         f"speed_deg_s={speed_deg_s!r})")
         elif use_real:
@@ -1798,7 +1832,7 @@ class IntegratedDevScreen(ArmDevScreen, CameraDevScreen, RailDevScreen, SuctionD
         if self.root.winfo_width() < 1400 or self.root.winfo_height() < 900:
             self.root.geometry("1600x1000")
         self.root.title("개발자 — 통합 제어")
-        self.header("통합 제어", back_to=DeveloperMenuScreen)
+        self._real_toggle_bar = self.header("통합 제어", back_to=DeveloperMenuScreen)   # 실물 연동 체크는 제목 옆에
 
         body = ttk.Frame(self.container)
         body.pack(fill="both", expand=True, padx=6, pady=(0, 6))
@@ -1835,7 +1869,8 @@ class IntegratedDevScreen(ArmDevScreen, CameraDevScreen, RailDevScreen, SuctionD
         for title, builder in (("Arm", self._build_arm_controls),
                                ("Rail", self._build_rail_controls),
                                ("Suction", self._build_suction_controls),
-                               ("Keyboard", self._build_keyboard_controls)):
+                               ("Keyboard", self._build_keyboard_controls),
+                               ("XYZ", self._build_xyz_controls)):
             page = ttk.Frame(tabs)
             tabs.add(page, text=title)
             builder(page)
@@ -1846,13 +1881,95 @@ class IntegratedDevScreen(ArmDevScreen, CameraDevScreen, RailDevScreen, SuctionD
 
         self._show_sim_pose()
 
+    # ---------- XYZ 모드 (좌표 → 5제약 IK → 레일 + 팔) ----------
+    # 계획: modules/arm/ik/xyz/planner.py · 실행: manager/goto_xyz.py · 실물 보정값: modules/arm/ik/xyz/calib.json
+    def _build_xyz_controls(self, parent):
+        frame = ttk.LabelFrame(parent, text="XYZ 모드 (접촉면 월드 좌표 → 레일 + 팔)")
+        frame.pack(fill="x", padx=10, pady=4)
+        r1 = ttk.Frame(frame); r1.pack(fill="x", padx=8, pady=(6, 2))
+        self.xyz_vars = {}
+        for name, default in (("X", "1095"), ("Y", "130"), ("Z", "120")):
+            ttk.Label(r1, text=f"{name} (mm)").pack(side="left", padx=(0 if name == "X" else 12, 4))
+            var = tk.StringVar(value=default)
+            self.xyz_vars[name] = var
+            entry = ttk.Entry(r1, textvariable=var, width=7)
+            entry.pack(side="left")
+            entry.bind("<Return>", lambda _e: self._goto_xyz())
+        ttk.Button(r1, text="▶ 이동", width=10, command=self._goto_xyz).pack(side="left", padx=(16, 4))
+        ttk.Button(r1, text="■ 중지", width=10, command=self._stop_call).pack(side="left", padx=4)
+        ttk.Button(r1, text="HOME", width=10,   # skills.reset = 팔 mv_pos + 레일 0 (실물은 아두이노 연결 필요)
+                   command=lambda: self._call("reset")).pack(side="left", padx=(12, 4))
+        # 팔 속도 — Arm 탭의 '팔 속도 (deg/s)' 와 같은 변수 (한쪽을 고치면 다른 쪽도 바뀐다)
+        r2 = ttk.Frame(frame); r2.pack(fill="x", padx=8, pady=(0, 2))
+        ttk.Label(r2, text="팔 속도 (deg/s)").pack(side="left", padx=(0, 4))
+        speed_entry = ttk.Entry(r2, textvariable=self.arm_speed, width=6)
+        speed_entry.pack(side="left")
+        speed_entry.bind("<Return>", lambda _e: self._goto_xyz())
+        ttk.Label(r2, text=f"(0 < v ≤ {ARM_MAX_SPEED_DEG_S:g} · 실물은 관절 최대 속도, 시뮬은 같은 값을 follow 배율로 환산 · "
+                           "Arm 탭 값과 연동)", foreground="#666").pack(side="left", padx=(4, 0))
+        ttk.Label(frame, foreground="#555", wraplength=760, justify="left", text=(
+            "X 레일 방향 (투입 쪽 0 → 안쪽 +) · Y 폭 · Z 바닥판 위 높이. 점 = 흡착컵 접촉면, 공구축은 +X (면 수직, roll 0) 고정. "
+            "레일 위치는 IK 해에서 역산되고 점마다 다르다 (0 ~ 1000 mm 밖이면 해 없음). "
+            "실물/시뮬은 Arm 탭 '실물 연동' 체크. "
+            "실물: 팔이 mv_pos 근처여야 하고 (아니면 거부), 레일 INIT · 아두이노 연결 필요. "
+            "순서: 계획 → 시뮬 충돌 검사 → 레일 MOVE (DONE 대기) → pre-place (접촉면 −40 mm) → 5 mm 씩 삽입. "
+            "돌아오기는 HOME (팔 mv_pos + 레일 0 동시). 시뮬은 MuJoCo 모델값, 실물은 modules/arm/ik/xyz/calib.json 보정값을 쓴다."
+        )).pack(anchor="w", padx=8, pady=(0, 6))
+
+    def _goto_xyz(self):
+        if self._busy():
+            self.log_q.put(("warn", "실행 중인 동작을 먼저 정지한 뒤 XYZ 이동을 시작하세요.\n"))
+            return
+        try:
+            X, Y, Z = (float(self.xyz_vars[k].get()) for k in ("X", "Y", "Z"))
+        except ValueError:
+            self.log_q.put(("err", "[xyz] X, Y, Z 는 mm 숫자여야 합니다.\n"))
+            return
+        try:
+            speed_deg_s = float(self.arm_speed.get())
+        except ValueError:
+            speed_deg_s = math.nan
+        if not (0 < speed_deg_s <= ARM_MAX_SPEED_DEG_S):
+            self.log_q.put(("err", f"팔 속도는 0 초과 {ARM_MAX_SPEED_DEG_S:g} deg/s 이하 숫자여야 합니다: "
+                                   f"{self.arm_speed.get()!r}\n"))
+            return
+        follow_speed = speed_deg_s / math.degrees(0.03 / 0.02)
+        use_real = self.use_real_call.get()
+        if use_real and not LINK.connected:
+            self.log_q.put(("err", "[xyz] 실물 이동은 레일도 움직입니다 · 아두이노를 먼저 연결하세요 (상단 바의 Arduino 클릭).\n"))
+            return
+        if use_real and self.nav.can_link.mode_pending:
+            self.log_q.put(("warn", "CAN/MOVE_J 전환 결과를 확인한 뒤 XYZ 이동을 실행하세요.\n"))
+            return
+        self._stop_mirror()
+        self._rail_reset_job = False
+        self._play_rail, self._play_wait = "idle", None
+        if use_real:
+            robot_init = (
+                "import goto_xyz\n"
+                "    def show_joints(q_deg):\n"
+                "        s.d.qpos[1:7] = np.radians(q_deg)\n"
+                "        on_step()\n"
+                "    def show_rail(mm):\n"
+                "        s.d.qpos[0] = mm / 1000.0\n"
+                "        on_step(force=True)"
+            )
+            call = (f"goto_xyz.run_real_gui({self.nav.can_interface!r}, {X!r}, {Y!r}, {Z!r}, on_feedback=show_joints, "
+                    f"speed_deg_s={speed_deg_s!r}, on_rail=show_rail, free=s.free)")
+        else:
+            robot_init = "import goto_xyz\n    robot = Robot.sim(s.m, s.d, on_step=on_step)"
+            call = f"goto_xyz.run_sim(robot, {X!r}, {Y!r}, {Z!r}, speed={follow_speed!r}, free=s.free)"
+        self.log_q.put(("note", f"[xyz] {'실물' if use_real else '시뮬'} 이동 → X {X:g} Y {Y:g} Z {Z:g} mm\n"))
+        self._start_sim_job("goto_xyz", robot_init, call, mirror=use_real, stdin=use_real)
+
     # ---------- 키보드 모드 ----------
     KB_STEPS_DEG = (0.1, 0.5, 1.0, 2.0, 5.0)
     KB_HELP = ("1~6 관절 선택 · ←/→ 선택 관절 감소/증가 (움직이는 중 반대 키 = 정지) · [ / ] step 감소/증가 · "
                "0 모든 관절 0° · ↑/↓ 레일 +/− (Ctrl+↑/↓ 는 작은 step, 이동 중 반대 키 = 정지, INIT 불필요) · "
                "p 레일 목표 위치로 · o 레일 원점(0 mm)으로 한 번에 이동 · q 흡착 ON/OFF · Esc 전체 정지 · "
                "Enter 현재 관절값(actual)을 modules/arm/storage.json 에 한 행 추가 · "
-               "Shift 지금 wrist 카메라에 보이는 마커를 align 목표로 저장 (실물 모드, modules/camera/target_marker.json)")
+               "Shift 지금 wrist 카메라에 보이는 마커를 align 목표로 저장 (실물 모드, modules/camera/target_marker.json) · "
+               "Ctrl 누른 채 Shift 컵을 마커에 댄 지금 자세를 align 접촉 자세로 저장 (상자를 옮기지 않은 채로)")
     KB_TARGET_MARKER = ROOT / "modules" / "camera" / "target_marker.json"   # skills.TARGET_MARKER 와 같은 파일
     KB_STORAGE = ROOT / "modules" / "arm" / "storage.json"   # [[j1..j6 deg], ...] — Enter 를 누른 순서대로
 
@@ -2017,7 +2134,10 @@ class IntegratedDevScreen(ArmDevScreen, CameraDevScreen, RailDevScreen, SuctionD
         elif key in ("Return", "KP_Enter"):
             self._kb_save_pose()
         elif key in ("Shift_L", "Shift_R"):
-            self._kb_save_target_marker()
+            if event.state & 0x0004:   # Ctrl 누른 채
+                self._kb_save_contact_pose()
+            else:
+                self._kb_save_target_marker()
         elif key == "Escape":
             self.runner.send_line("HOLD")
             if LINK.connected and self._kb_rail_dir:
@@ -2071,7 +2191,28 @@ class IntegratedDevScreen(ArmDevScreen, CameraDevScreen, RailDevScreen, SuctionD
             self.log_q.put(("err", f"[키보드] {path.name} 저장 실패 · {error}\n"))
             return
         self.log_q.put(("done", f"[키보드] 목표 마커 저장 → {path.name}: ID{marker_id} · {w}x{h} · "
-                                f"대각선 {math.dist(corners[0], corners[2]):.0f}px\n"))
+                                f"대각선 {math.dist(corners[0], corners[2]):.0f}px · 접촉 자세는 다시 저장해야 합니다 "
+                                "(상자를 그대로 두고 컵을 마커에 댄 뒤 Ctrl+Shift)\n"))
+
+    def _kb_save_contact_pose(self):
+        """Ctrl+Shift: 컵을 마커에 댄 지금 관절 실측값을 align 접촉 자세로 target_marker.json 에 추가.
+        목표 마커 (Shift) 를 저장한 뒤 상자를 옮기지 않은 채로 저장해야 둘의 관계가 맞는다."""
+        if not self._kb_real:
+            self.log_q.put(("warn", "[키보드] 접촉 자세 저장은 실물 모드에서만 됩니다.\n"))
+            return
+        if self._kb_actual is None:
+            self.log_q.put(("warn", "[키보드] 아직 관절값을 받지 못했습니다 · 잠시 뒤 다시 누르세요.\n"))
+            return
+        path = self.KB_TARGET_MARKER
+        try:
+            saved = json.loads(path.read_text(encoding="utf-8"))
+            saved["contact_q_deg"] = list(self._kb_actual)
+            path.write_text(json.dumps(saved, indent=1) + "\n", encoding="utf-8")
+        except (OSError, ValueError) as error:
+            self.log_q.put(("err", f"[키보드] 접촉 자세 저장 실패 — 먼저 Shift 로 목표 마커를 저장하세요 · {error}\n"))
+            return
+        text = " ".join(f"{v:7.1f}" for v in self._kb_actual)
+        self.log_q.put(("done", f"[키보드] 접촉 자세 저장 → {path.name}: {text}\n"))
 
     def _kb_rail(self, direction, fine=False):
         """레일 이동. INIT 으로 위치를 알면 Rail 탭 MOVE 처럼 'MOVE 현재±step' (0~1000 mm 로 제한).

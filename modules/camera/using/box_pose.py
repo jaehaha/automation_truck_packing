@@ -7,10 +7,10 @@
 
   p_base = T_base0_cam · p_cam − rail_axis_in_base · rail_pos
 
-카메라→CF 보정과 CLI 는 coordinates.py 가 맡는다 (이 파일은 계산 라이브러리).
+카메라→CF 보정은 calibration/calibrate.py 가 맡는다 (이 파일은 계산 라이브러리).
 
 코드에서:
-  calib = Calibration(T_base0_cam=T_cf_cam, up_in_base=[0, 0, 1], marker_length_m=0.07)
+  calib = Calibration(T_base0_cam=T_cf_cam, up_in_base=[0, 0, 1], marker_length_m=0.05)
   boxes = locate_boxes(color, K, dist, calib, rail_pos=0.0)
 """
 from __future__ import annotations
@@ -116,10 +116,12 @@ def locate_boxes(
     rail_pos: float,
     depth_m: np.ndarray | None = None,
     detector: cv2.aruco.ArucoDetector | None = None,
+    roi=None,
 ) -> list[BoxTop]:
     """프레임 한 장에서 보이는 모든 마커의 상자 윗면 중심을 Piper 베이스 좌표로 돌려준다.
 
     depth_m: 컬러에 정렬된 z-depth [m] (없으면 RGB pose 만 사용).
+    roi: 검사 영역 (x0, y0, x1, y1), 프레임 비율 (aruco_utils.detect 참고).
     """
     detector = detector or au.make_detector()
     dist = np.zeros(5) if dist is None else dist
@@ -128,7 +130,7 @@ def locate_boxes(
     up_cam = R_base_cam.T @ calib.up_in_base
 
     boxes = []
-    for mid, corners in sorted(au.detect(detector, color).items()):
+    for mid, corners in sorted(au.detect(detector, color, roi).items()):
         pose = au.estimate_pose(corners, calib.length_for(mid), K, dist, up_in_cam=up_cam)
         if pose is None:
             continue

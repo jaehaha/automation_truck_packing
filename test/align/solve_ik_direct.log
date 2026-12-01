@@ -1,0 +1,12 @@
+d = +0 mm
+  관측: 해 [ -1.1   0.2  -6.7  -1.4 -69.1   5. ] · piper_sdk FK 와 목표의 위치 차이 0.4 mm
+  호버: MotionFault — align: IK 해 없음 (목표가 작업 범위 밖이거나 관절 한계).
+  접촉: 해 [ -0.2   1.  -11.6   1.5 -68.9   5. ] · piper_sdk FK 와 목표의 위치 차이 0.1 mm
+d = +200 mm
+  관측: MotionFault — align: IK 해 없음 (목표가 작업 범위 밖이거나 관절 한계).
+  호버: MotionFault — align: IK 해 없음 (목표가 작업 범위 밖이거나 관절 한계).
+  접촉: MotionFault — align: IK 해 없음 (목표가 작업 범위 밖이거나 관절 한계).
+d = -200 mm
+  관측: MotionFault — align: IK 해 없음 (목표가 작업 범위 밖이거나 관절 한계).
+  호버: MotionFault — align: IK 해 없음 (목표가 작업 범위 밖이거나 관절 한계).
+  접촉: MotionFault — align: IK 해 없음 (목표가 작업 범위 밖이거나 관절 한계).

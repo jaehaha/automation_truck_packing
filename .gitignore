@@ -1,3 +1,5 @@
 __pycache__/
 *.py[cod]
 logs/manibox_tests/
+manager/loaded.json
+manager/loaded_sim.json

@@ -14,7 +14,7 @@ boxes()    -> 같은 검출 결과의 자세한 버전 [box_pose.BoxTop] (center
   DualCamera  — 실물 + 시뮬. frame()/markers() 는 실물 기준.
 
 extrinsic (카메라→CF 4x4):
-  - 전체뷰(가벽 위) 카메라: `coordinates.py calibrate` 결과 (camera_config.json) → 없으면 `transform.OVERVIEW_CAM_IN_CF`.
+  - 전체뷰(가벽 위) 카메라: `calibration/calibrate.py` 결과 (camera_config.json) → 없으면 `transform.OVERVIEW_CAM_IN_CF`.
     recalibrate_extrinsics_from_fiducials() 로 다시 구할 수도 있다
   - 손목 카메라: 팔이 움직이므로 callable 로 넘긴다. 예) lambda: eef_pose_in_cf() @ cf.WRIST_CAM_IN_EEF
 """
@@ -29,7 +29,7 @@ import numpy as np
 
 _HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(_HERE))
-sys.path.insert(0, str(_HERE.parent / "transform"))
+sys.path.insert(0, str(_HERE.parents[1] / "transform"))
 import transform as cf                                    # noqa: E402
 
 Extrinsic = Union[np.ndarray, Callable[[], np.ndarray]]
@@ -37,10 +37,10 @@ UP_IN_CF = np.array([0.0, 0.0, 1.0])                     # 상자 윗면 법선 
 
 
 def _calibrated_overview_extrinsic() -> np.ndarray | None:
-    """`coordinates.py calibrate` 가 camera_config.json 에 저장한 overview 카메라→CF (없으면 None)."""
+    """`calibration/calibrate.py` 가 camera_config.json 에 저장한 overview 카메라→CF (없으면 None)."""
     import json
     try:
-        T = json.loads((_HERE / "camera_config.json").read_text(encoding="utf-8"))["roles"]["overview"].get("T_cf_cam")
+        T = json.loads((_HERE.parent / "camera_config.json").read_text(encoding="utf-8"))["roles"]["overview"].get("T_cf_cam")
     except (OSError, ValueError, KeyError, TypeError):
         return None
     return None if T is None else np.asarray(T, float)

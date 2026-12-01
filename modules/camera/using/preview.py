@@ -6,6 +6,7 @@ camera_config.json 의 역할(wrist / overview)별 설정을 읽는다.
   T_cf_cam            : 카메라→CF 4x4. null 이면 overview 는 transform.OVERVIEW_CAM_IN_CF 를 쓴다.
                         항등행렬(미보정 placeholder)이면 CF 대신 카메라 좌표 "cam" 으로 표시.
   marker_size_m, marker_size_by_id : 마커 한 변 [m]. 없으면 transform.ARUCO_BOX_SIZE_M.
+  roi                 : 마커 검사 영역 [x0, y0, x1, y1] (프레임 비율 0~1). 없으면 전체. calibrate.py 창에서 드래그로 정한다.
 
 손목 카메라의 CF 좌표는 팔 관절 피드백 + 레일 위치 + hand-eye 보정이 있어야 해서 아직 카메라 좌표로 표시한다
 (T_cf_cam 을 고정값으로 넣으면 그 값으로 CF 를 계산한다).
@@ -22,13 +23,13 @@ import numpy as np
 
 CAM_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(CAM_DIR))
-sys.path.insert(0, str(CAM_DIR.parent / "transform"))
+sys.path.insert(0, str(CAM_DIR.parents[1] / "transform"))
 
 import aruco_utils as au      # noqa: E402
 import box_pose as bp         # noqa: E402
 import transform as cf        # noqa: E402
 
-CONFIG_PATH = CAM_DIR / "camera_config.json"
+CONFIG_PATH = CAM_DIR.parent / "camera_config.json"
 
 
 def load_config(path: Path = CONFIG_PATH) -> dict:
@@ -52,6 +53,7 @@ class PreviewAnnotator:
         self.marker_size = float(cfg.get("marker_size_m") or cf.ARUCO_BOX_SIZE_M)
         self.marker_size_by_id = {int(k): float(v) for k, v in (cfg.get("marker_size_by_id") or {}).items()}
         self.detector = au.make_detector()
+        self.roi = self.rc.get("roi")            # 검사 영역 (없으면 전체)
         self._shape = None
         self.K = self.dist = None
         self.k_note = ""
@@ -91,12 +93,12 @@ class PreviewAnnotator:
         """frame(BGR) 위에 그리고 [{id, dist_m, xyz, frame('CF'|'cam'), yaw_deg}] 를 돌려준다."""
         h, w = frame.shape[:2]
         self._intrinsics(w, h)
-        found = self.found = au.detect(self.detector, frame)
+        found = self.found = au.detect(self.detector, frame, self.roi)
         results = []
         if self.T_cf_cam is not None and found:
             calib = bp.Calibration(T_base0_cam=self.T_cf_cam, up_in_base=np.array([0.0, 0.0, 1.0]),
                                    marker_length_m=self.marker_size, marker_length_by_id=self.marker_size_by_id)
-            for b in bp.locate_boxes(frame, self.K, self.dist, calib, 0.0, detector=self.detector):
+            for b in bp.locate_boxes(frame, self.K, self.dist, calib, 0.0, detector=self.detector, roi=self.roi):
                 results.append(dict(id=b.marker_id, dist_m=float(np.linalg.norm(b.center_cam)),
                                     xyz=b.center_base, frame="CF", yaw_deg=math.degrees(b.yaw_rad)))
         else:
@@ -112,6 +114,7 @@ class PreviewAnnotator:
         s = max(img.shape[:2]) / 1920.0
         k = max(s, 0.5)
         thick, font = max(1, round(3 * s)), 0.8 * k
+        au.draw_roi(img, self.roi)
         au.draw_detections(img, found)   # 테두리·ID·px·ID 목록
         for mid, corners in found.items():
             r = info.get(mid)

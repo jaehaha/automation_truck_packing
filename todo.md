@@ -36,7 +36,7 @@ python manager/demos/record.py --name approach_to_buffer --backend sim
 - [ ] `skills.approach_to_box(robot, box, mode)` — yz → x 순차 이동
 - [ ] `skills.put_to_buffer(robot, box)` — 상자 size 로 z 내리기
 
-**연관**: [`modules/camera/camera.py`](modules/camera/camera.py) `SimCamera.markers()` 를 MuJoCo mocap_pos 로 ground-truth 반환하도록 구현 (지금 빈 리스트).
+**연관**: [`modules/camera/camera.py`](modules/camera/using/camera.py) `SimCamera.markers()` 를 MuJoCo mocap_pos 로 ground-truth 반환하도록 구현 (지금 빈 리스트).
 
 ---
 

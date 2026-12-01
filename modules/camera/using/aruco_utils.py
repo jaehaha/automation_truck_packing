@@ -1,6 +1,6 @@
 """ArUco 공통 유틸: 검출기, 화면상 크기 계산, 마커 pose 추정.
 
-box_pose.py, camera.py, preview.py, coordinates.py 가 같은 코드를 쓴다.
+box_pose.py, camera.py, preview.py, calibration/calibrate.py 가 같은 코드를 쓴다.
 """
 from __future__ import annotations
 
@@ -19,11 +19,34 @@ def make_detector(dictionary: cv2.aruco.Dictionary = DICTIONARY) -> cv2.aruco.Ar
     return cv2.aruco.ArucoDetector(dictionary, params)
 
 
-def detect(detector: cv2.aruco.ArucoDetector, image: np.ndarray) -> dict[int, np.ndarray]:
-    """{marker_id: corners(4,2)} 를 돌려준다. 코너 순서는 TL, TR, BR, BL."""
+def roi_px(roi, w: int, h: int) -> tuple[int, int, int, int] | None:
+    """검사 영역 (x0, y0, x1, y1) — 프레임 비율 0~1 → 픽셀. None / 전체면 None."""
+    if roi is None:
+        return None
+    x0, y0, x1, y1 = (float(v) for v in roi)
+    x0, x1 = sorted((max(0.0, x0), min(1.0, x1)))
+    y0, y1 = sorted((max(0.0, y0), min(1.0, y1)))
+    if x1 - x0 < 0.02 or y1 - y0 < 0.02 or (x0, y0, x1, y1) == (0.0, 0.0, 1.0, 1.0):
+        return None
+    return int(x0 * w), int(y0 * h), int(round(x1 * w)), int(round(y1 * h))
+
+
+def detect(detector: cv2.aruco.ArucoDetector, image: np.ndarray, roi=None) -> dict[int, np.ndarray]:
+    """{marker_id: corners(4,2)} 를 돌려준다. 코너 순서는 TL, TR, BR, BL.
+
+    roi: 검사 영역 (x0, y0, x1, y1), 프레임 비율 0~1. 주면 그 안만 검사하고 코너는 전체 프레임 픽셀로 돌려준다.
+    """
     gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) if image.ndim == 3 else image
+    box = roi_px(roi, gray.shape[1], gray.shape[0])
+    if box is not None:
+        x0, y0, x1, y1 = box
+        found = detect(detector, gray[y0:y1, x0:x1])
+        return {mid: c + (x0, y0) for mid, c in found.items()}
     corners, ids, _ = detector.detectMarkers(gray)
-    if ids is None:
+    if ids is None or not len(ids):
+        # 가까이서 크고 흐리게 찍힌 마커는 검출기의 적응형 이진화로 테두리 사각형이 안 잡힌다 → 전역(Otsu) 이진화로 한 번 더
+        corners, ids, _ = detector.detectMarkers(cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)[1])
+    if ids is None or not len(ids):
         return {}
     return {int(i): c.reshape(4, 2).astype(np.float64) for i, c in zip(ids.flatten(), corners)}
 
@@ -85,6 +108,18 @@ def estimate_pose(
     if up_in_cam is None or len(cands) == 1:
         return min(cands, key=lambda c: c.reproj_err_px)
     return max(cands, key=lambda c: float(c.R[:, 2] @ up_in_cam))
+
+
+def draw_roi(image: np.ndarray, roi) -> None:
+    """검사 영역을 주황 테두리로 그린다 (영역 밖은 어둡게)."""
+    h, w = image.shape[:2]
+    box = roi_px(roi, w, h)
+    if box is None:
+        return
+    x0, y0, x1, y1 = box
+    mask = np.ones((h, w), bool); mask[y0:y1, x0:x1] = False
+    image[mask] = (image[mask] * 0.45).astype(image.dtype)
+    cv2.rectangle(image, (x0, y0), (x1 - 1, y1 - 1), (0, 165, 255), max(1, round(3 * max(h, w) / 1920)))
 
 
 def draw_detections(image: np.ndarray, found: dict[int, np.ndarray]) -> np.ndarray:

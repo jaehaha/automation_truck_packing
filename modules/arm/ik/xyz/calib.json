@@ -1,0 +1,10 @@
+{
+ "note": "xyz 이동 보정값 (읽는 코드: modules/arm/ik/xyz/planner.py). 실물 실험하며 고친다. 시뮬(GUI sim 모드, goto.py)은 이 파일이 아니라 MuJoCo 모델값(planner.SIM_CALIB)을 쓴다. 좌표계: X 레일 방향(투입 쪽 0 → 안쪽 +), Y 폭, Z 높이, mm. 레일 s 에서 베이스(장착면 중심) 월드 x = base_x0_mm + s.",
+ "base_x0_mm": 130,
+ "base_y_mm": 280,
+ "base_z_mm": 672,
+ "tcp_mm": 160,
+ "rail_mm": [0, 1000],
+ "pre_mm": 40,
+ "step_mm": 5
+}

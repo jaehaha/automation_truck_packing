@@ -1,6 +1,7 @@
 {
-  "_comment": "역할별 카메라 설정. device: GUI 에서 고른 카메라. capture_size: 캡처 해상도 (null = 장치 기본). K/dist/image_size: 내부 파라미터 (overview 는 D435 공장값, 그 외는 체커보드 보정 결과를 직접 입력). T_cf_cam: 카메라->CF 4x4 (coordinates.py calibrate 가 채운다). marker_size_m null = transform.ARUCO_BOX_SIZE_M. piper: CF 에서 본 PiPER 베이스 (coordinates.md 참고).",
-  "marker_size_m": 0.07,
+  "_comment": "역할별 카메라 설정. device: GUI 에서 고른 카메라. capture_size: 캡처 해상도 (null = 장치 기본). K/dist/image_size: 내부 파라미터 (overview 는 D435 공장값, 그 외는 체커보드 보정 결과를 직접 입력). T_cf_cam: 카메라->CF 4x4 (calibration/calibrate.py 가 채운다). roi: 마커 검사 영역 [x0, y0, x1, y1] 프레임 비율 0~1 (null = 전체, calibrate.py 창에서 드래그). marker_size_m: 상자에 붙이는 마커 한 변 (null = transform.ARUCO_BOX_SIZE_M). calibration_marker_size_m: calibrate.py 에서 바닥에 놓는 보정용 마커 한 변 (없으면 marker_size_m). piper: CF 에서 본 PiPER 베이스 (calibration/설명서.md 참고).",
+  "marker_size_m": 0.05,
+  "calibration_marker_size_m": 0.048,
   "marker_size_by_id": {},
   "roles": {
     "wrist": {
@@ -43,7 +44,13 @@
       ],
       "hfov_deg_guess": 69.0,
       "T_cf_cam": null,
-      "device": "Intel(R) RealSense(TM) Depth Camera 435||if00|0",
+      "roi": [
+        0.001,
+        0.0,
+        0.5437,
+        0.9944
+      ],
+      "device": "Intel(R) RealSense(TM) Depth Camera 435|351223023570|if03|0",
       "capture_size": [
         1920,
         1080
