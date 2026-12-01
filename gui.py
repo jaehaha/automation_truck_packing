@@ -9,11 +9,8 @@
        │
        └─ 개발자 모드 ──▶ [개발자 메뉴]
                               ├─ 알고리즘 개발
-                              ├─ arm          (함수 호출 테스트)
-                              ├─ suction      (ON/OFF, rail 과 시리얼 연결 공유)
-                              ├─ camera       (wrist + overview RGB)
-                              ├─ rail         (INIT / MOVE / H / SPEED 직접 명령)
-                              └─ 통합 제어    (카메라 2 대 + sim + arm/rail/suction 제어)
+                              └─ 통합 제어    (카메라 2 대 + sim + arm/rail/suction/키보드/XYZ 제어)
+                                  (개별 arm / suction / camera / rail 화면 클래스는 남아 있지만 메뉴에는 없음)
 
 실행:
     python gui.py          # tkinter (표준 라이브러리).
@@ -1054,7 +1051,7 @@ class ExecutionRunScreen(Screen):
 
 # ---------- 개발자 모드 ----------
 class DeveloperMenuScreen(Screen):
-    """개발자 모드 — 6 개 서브 메뉴."""
+    """개발자 모드 — Algorithm Test, 통합 제어 (개별 arm/suction/camera/rail 화면은 통합 제어로 합쳐 메뉴에서 제외)."""
 
     def build(self):
         self.root.title("개발자 모드")
@@ -1065,11 +1062,8 @@ class DeveloperMenuScreen(Screen):
 
         items = [
             ("Algorithm Test",    AlgorithmDevScreen,  "입력 → 추론 → 완료 알림"),
-            ("Arm",             ArmDevScreen,         "함수 호출 테스트 (sim / 실물)"),
-            ("Suction",         SuctionDevScreen,     "ON / OFF 토글 테스트"),
-            ("Camera",          CameraDevScreen,      "wrist + overview RGB 표시"),
-            ("Rail",            RailDevScreen,        "INIT / MOVE / H / SPEED 직접 명령"),
-            ("통합 제어",        IntegratedDevScreen,  "카메라 2 대 + 시뮬레이션 + arm / rail / suction 한 화면"),
+            ("통합 제어",        IntegratedDevScreen,  "카메라 2 대 + 시뮬레이션 + arm / rail / suction / 키보드 / XYZ 한 화면"),
+            # Arm / Suction / Camera / Rail 개별 화면(ArmDevScreen 등)은 통합 제어에 다 들어 있어 메뉴에서 뺐다. 클래스는 남아 있다.
         ]
         for i, (label, cls, desc) in enumerate(items):
             fr = ttk.Frame(grid); fr.pack(fill="x", pady=4)
