@@ -30,6 +30,15 @@ python manager/goto_xyz.py 1095 130 120 --real --port /dev/ttyACM0   # 실물: �
 - 시뮬 검사는 실물 좌표를 모델 좌표로 옮겨서 한다 (점 x +80 = 210 − base_x0, 레일 +12.5 = tcp 차이). 모델 레일 범위 밖이면 거부 (`--no-check` 로 생략).
 - 이동 구간(mv_pos → pre-place) 은 관절 보간이지 경로 계획이 아니다.
 
+## 좌표계 보정 (실측으로 calib.json 고치기)
+(X, Y, Z) 로 간 뒤 흡착컵 접촉면 중심을 컨테이너 좌표로 실측해 (X', Y', Z') 를 넣는다. 월드 = 베이스 + 팔(평행이동) 이라 실측 − 명령 차이를 `base_x0_mm`/`base_y_mm`/`base_z_mm` 에 그대로 더한다 (`planner.calibrate`). 보정 뒤 X' 를 명령하면 같은 (s, 관절행) 이 나온다. 이력은 calib.json `history` 에 남는다.
+```
+python manager/goto_xyz.py 1095 130 120 --measured 1101 127 118      # 움직이지 않고 calib.json 만 고친다
+```
+- 한 점이면 평행이동 3개만 잡는다. X 는 base_x0 와 tcp 를 구분 못 하므로 base_x0 만 고친다 (tcp 는 컵 길이를 직접 재서).
+- 레일 스케일·레일 yaw 틀어짐은 못 잡는다: s 가 다른 두 점을 재서 오차가 s 에 따라 변하면 그것이다.
+- 컵이 눌리면 X 가 몇 mm 들어가 보이니 공중(상자 없는 자리) 에서 재는 게 정확하다.
+
 ## 독립 시뮬
 ```bash
 ~/miniconda3/envs/capstone2/bin/python modules/arm/ik/xyz/goto.py --view                                  # 뷰어 + 슬라이더 패널 (X/Y/Z 드래그 → 빨간 점, "이동" 버튼)

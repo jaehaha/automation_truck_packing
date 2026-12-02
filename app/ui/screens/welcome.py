@@ -1,4 +1,4 @@
-"""홈 — 실행 / 개발자 모드 / 데모."""
+"""홈 — 기본 모드 (실행 / 데모) 와 개발자 모드 (Algorithm Test / 통합 제어). go("home", dev=True) 면 개발자 모드."""
 from __future__ import annotations
 
 from PySide6.QtCore import Qt
@@ -16,7 +16,9 @@ class WelcomeScreen(Screen):
         col = QVBoxLayout()
         col.setSpacing(6)
         col.setAlignment(Qt.AlignHCenter)
-        hero = label("ManiBox", "hero"); hero.setAlignment(Qt.AlignCenter)
+        dev = self.kwargs.get("dev", False)
+        self.title = "개발자 모드" if dev else "ManiBox"   # 창 제목 (go 가 build 뒤에 읽는다)
+        hero = label(self.title, "hero"); hero.setAlignment(Qt.AlignCenter)
         sub = label("Automated Truck Packing", "heroSub"); sub.setAlignment(Qt.AlignCenter)
         col.addWidget(hero)
         col.addWidget(sub)
@@ -25,15 +27,18 @@ class WelcomeScreen(Screen):
         btns = QHBoxLayout()
         btns.setSpacing(14)
         btns.setAlignment(Qt.AlignCenter)
-        btns.addWidget(button("▶   실행", lambda: self.nav.go("exec_input"), "primary", "hero"))
-        btns.addWidget(button("⚙   개발자 모드", lambda: self.nav.go("dev_menu"), "hero"))
-        btns.addWidget(button("◇   데모", self.nav.start_demo, "hero"))
+        if dev:
+            btns.addWidget(button("Algorithm Test", lambda: self.nav.go("algorithm"), "primary", "hero"))
+            btns.addWidget(button("통합 제어", lambda: self.nav.go("integrated"), "hero"))
+        else:
+            btns.addWidget(button("▶   실행", lambda: self.nav.go("exec_input"), "primary", "hero"))
+            btns.addWidget(button("◇   데모", self.nav.start_demo, "hero"))
         col.addLayout(btns)
-        col.addSpacing(28)
-        hint = label("데모: 장치 모두 연결 → 실물 연동 → reset → moves_tmp.json 의 흡착점을 reset → XYZ 이동으로 차례대로\n"
-                     "(시뮬로만 보려면 통합 제어에서 실물 연동 없이 ▶ 데모)", "muted")
-        hint.setAlignment(Qt.AlignCenter)
-        col.addWidget(hint)
+
+        col.addSpacing(36)
+        switch = button("←  기본 모드로 전환" if dev else "개발자 모드로 전환  →",
+                        lambda: self.nav.go("home", dev=not dev), "switch")
+        col.addWidget(switch, 0, Qt.AlignCenter)
         self.outer.addLayout(col)
         self.outer.addStretch(3)
 

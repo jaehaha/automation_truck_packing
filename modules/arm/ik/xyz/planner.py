@@ -3,6 +3,7 @@
     plan(X, Y, Z, calib, log) → (s_mm, rows_deg) 또는 None
       rows_deg: pre-place(접촉면 −pre_mm) 부터 목표까지 step_mm 간격의 관절 행 [J1..J6] deg
     calib: load_calib() (실물, calib.json) 또는 SIM_CALIB (MuJoCo 모델값)
+    calibrate((X, Y, Z), (X', Y', Z')) → 명령 좌표로 간 뒤 실측한 컨테이너 좌표로 calib.json 베이스 위치 보정
 
 lookup(unfixed_rail/test/rail_ik.npz) 은 베이스 좌표·공구 160 mm 기준이라 (Y, Z) → 베이스 (y, z) 변환과 s 계산에만 보정값이 들어간다.
 벽 검사(common.inside_walls) 는 베이스 기준 고정 치수 (폭 ±240, 바닥 620 아래) 그대로다.
@@ -30,6 +31,20 @@ def load_calib(path=CALIB_PATH) -> dict:
     if missing:
         raise ValueError(f"{path}: 빠진 값 {missing}")
     return d
+
+
+def calibrate(commanded, measured, path=CALIB_PATH) -> dict:
+    """좌표계 보정: (X, Y, Z) 를 명령해 간 뒤 실측한 컨테이너 좌표 (X', Y', Z') 로 calib.json 의 베이스 위치를 고친다.
+    월드 = 베이스 + 팔 (평행이동만) 이라 실측 − 명령 차이를 base_x0/base_y/base_z 에 그대로 더하면 된다.
+    같은 (s, q) 를 새 calib 로 다시 풀면 X' 가 나온다. → {"old", "new", "delta_mm"}. 회전·레일 스케일 오차는 잡지 않는다."""
+    d = load_calib(path)
+    delta = (np.asarray(measured, float) - np.asarray(commanded, float)).tolist()
+    old = {k: d[k] for k in ("base_x0_mm", "base_y_mm", "base_z_mm")}
+    for k, dv in zip(old, delta):
+        d[k] = round(old[k] + dv, 2)
+    d.setdefault("history", []).append(dict(commanded=list(map(float, commanded)), measured=list(map(float, measured)), delta_mm=[round(v, 2) for v in delta]))
+    Path(path).write_text(json.dumps(d, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    return dict(old=old, new={k: d[k] for k in old}, delta_mm=delta)
 
 
 def candidates(X, Y, Z, calib, log):

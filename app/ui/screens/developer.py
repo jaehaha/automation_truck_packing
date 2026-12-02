@@ -1,4 +1,4 @@
-"""개발자 모드 메뉴 + 알고리즘 테스트."""
+"""알고리즘 테스트 (개발자 기능 입구는 홈 화면)."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -8,30 +8,14 @@ from PySide6.QtWidgets import QCheckBox, QFileDialog, QMessageBox
 from app.paths import DEFAULT_INPUT, DEFAULT_MOVES, PACKING_DIR, SEQUENCE_DIR
 from app.ui.screens.base import Screen
 from app.ui.screens.execution import plan_moves_argv
-from app.ui.widgets import Card, MenuTile, PageHeader, button, hbox, label, line_edit
-
-
-class DeveloperMenuScreen(Screen):
-    title = "개발자 모드"
-
-    def build(self):
-        self.outer.addWidget(PageHeader("개발자 모드", "모듈별 테스트와 통합 제어", on_back=lambda: self.nav.go("home")))
-        items = (
-            ("Algorithm Test", "입력 → 추론 → 완료 알림", "algorithm"),
-            ("통합 제어", "카메라 2 대 + 시뮬레이션 + arm / rail / suction / 키보드 / XYZ 한 화면", "integrated"),
-        )
-        for title, desc, key in items:
-            tile = MenuTile(title, desc)
-            tile.clicked.connect(lambda k=key: self.nav.go(k))
-            self.outer.addWidget(tile)
-        self.outer.addStretch(1)
+from app.ui.widgets import Card, PageHeader, button, hbox, label, line_edit
 
 
 class AlgorithmDevScreen(Screen):
     title = "개발자 — 알고리즘"
 
     def build(self):
-        self.outer.addWidget(PageHeader("알고리즘 개발", "plan_moves.py 추론 · 완료 시 알림", on_back=lambda: self.nav.go("dev_menu")))
+        self.outer.addWidget(PageHeader("알고리즘 개발", "plan_moves.py 추론 · 완료 시 알림", on_back=lambda: self.nav.go("home", dev=True)))
 
         paths = Card("경로")
         self.in_edit = line_edit(str(DEFAULT_INPUT))

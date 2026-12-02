@@ -11,13 +11,14 @@ import time
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtWidgets import QCheckBox, QComboBox, QGridLayout, QHBoxLayout, QMessageBox, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QGridLayout, QHBoxLayout, QInputDialog, QMessageBox, QVBoxLayout,
+                               QWidget)
 
 from app.core import simjob
 from app.core.devices import CAMERA_ROLES, arduino_port
 from app.core.jobs import python_argv
 from app.core.serial_link import LINK, release_link
-from app.paths import ARM_MAX_SPEED_DEG_S, KB_STORAGE, KB_TARGET_MARKER
+from app.paths import ARM_MAX_SPEED_DEG_S, KB_STORAGE, KB_TARGET_MARKER, ROOT
 from app.ui.widgets import Card, ImageView, KeyPad, button, hbox, label, line_edit
 from modules.camera.using import devices as camdev
 
@@ -505,7 +506,9 @@ class XyzPanelMixin:
             row += [label(f"{name} (mm)", "muted"), line_edit(default, 70, self._goto_xyz)]
             self.xyz_edits[name] = row[-1]
         lay.addLayout(hbox(*row, 12, button("▶  이동", self._goto_xyz, "primary"), button("■  중지", self._stop_call, "danger"),
-                           button("reset", lambda: self._call("reset")), None))
+                           button("reset", lambda: self._call("reset")),
+                           button("calibration", self._calibrate_xyz), None))
+        self._xyz_cmd = None   # 마지막 실물 XYZ 이동 명령 (X, Y, Z) — calibration 이 쓴다
         lay.addWidget(label(
             "X 레일 방향 (투입 쪽 0 → 안쪽 +) · Y 폭 · Z 바닥판 위 높이. 점 = 흡착컵 접촉면, 공구축은 +X (면 수직, roll 0) 고정. "
             "레일 위치는 IK 해에서 역산되고 점마다 다르다 (0 ~ 1000 mm 밖이면 해 없음). 실물/시뮬은 상단 '실물 연동' 체크. "
@@ -542,7 +545,42 @@ class XyzPanelMixin:
             robot_init = "import goto_xyz\n    robot = Robot.sim(s.m, s.d, on_step=on_step)"
             call = f"goto_xyz.run_sim(robot, {X!r}, {Y!r}, {Z!r}, speed={follow_speed!r}, free=s.free)"
         self.put("note", f"[xyz] {'실물' if use_real else '시뮬'} 이동 → X {X:g} Y {Y:g} Z {Z:g} mm\n")
+        self._xyz_cmd = (X, Y, Z) if use_real else None
         self._start_sim_job("goto_xyz", robot_init, call, mirror=use_real, stdin=use_real)
+
+    def _calibrate_xyz(self):
+        """마지막 실물 XYZ 이동 지점의 실측 좌표로 calib.json 의 베이스 위치를 고친다 (planner.calibrate). 움직이지 않는다."""
+        if self._busy():
+            self.put("warn", "실행 중인 동작을 먼저 정지한 뒤 calibration 하세요.\n"); return
+        if self._xyz_cmd is None or self._last_job != ("goto_xyz", True):
+            self.put("err", "[calibration] 마지막으로 끝난 동작이 성공한 실물 XYZ 이동이어야 합니다 (팔이 그 자리에 있어야 함).\n"); return
+        X, Y, Z = self._xyz_cmd
+        answer = QMessageBox.warning(
+            self, "calibration",
+            f"마지막으로 이동한 좌표 ({X:g}, {Y:g}, {Z:g}) 의 흡착컵 접촉면 중심을 컨테이너 좌표로 실측해 입력합니다.\n"
+            "보정은 calib.json 의 베이스 위치를 바꿔 이후 모든 XYZ 이동에 적용됩니다.\n"
+            "공중(상자 없는 자리) 에서 재야 정확합니다. 계속할까요?",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+        if answer != QMessageBox.Yes:
+            return
+        text, ok = QInputDialog.getText(self, "calibration", "실측 X' Y' Z' (mm, 공백 구분)", text=f"{X:g} {Y:g} {Z:g}")
+        if not ok:
+            return
+        try:
+            measured = [float(v) for v in text.split()]
+            assert len(measured) == 3
+        except (ValueError, AssertionError):
+            self.put("err", "[calibration] 숫자 세 개 (X' Y' Z') 를 공백으로 구분해 입력하세요.\n"); return
+        import sys
+        xyz_dir = str(ROOT / "modules" / "arm" / "ik" / "xyz")
+        if xyz_dir not in sys.path:
+            sys.path.insert(0, xyz_dir)
+        import planner
+        r = planner.calibrate((X, Y, Z), measured)
+        delta = ", ".join(f"{v:+.1f}" for v in r["delta_mm"])
+        lines = "\n".join(f"{k}: {r['old'][k]:g} → {r['new'][k]:g}" for k in r["old"])
+        self.put("done", f"[calibration] delta ({delta}) mm → calib.json 저장\n{lines}\n")
+        QMessageBox.information(self, "calibration 완료", f"delta (mm): {delta}\n\n{lines}\n\n다음 XYZ 이동부터 적용됩니다.")
 
 
 # ============================================================

@@ -4,6 +4,7 @@ gui.py 는 건드리지 않는다. 터미널에서 직접 부른다.
   python manager/goto_xyz.py 1095 130 120                                    # 계획 + 보낼 명령 출력만 (안 움직임)
   python manager/goto_xyz.py 1095 130 120 --sim                              # MuJoCo 뷰어에서 시뮬 (모델값)
   python manager/goto_xyz.py 1095 130 120 --real --port /dev/ttyACM0         # 실물: 레일(아두이노) + 팔(PiPER CAN)
+  python manager/goto_xyz.py 1095 130 120 --measured 1101 127 118             # 좌표계 보정: 거기로 간 뒤 실측한 좌표 → calib.json 베이스 위치 수정
       --can can0  --speed 30 (deg/s)  --no-rail (레일은 직접 놓고 팔만)  --no-check (시뮬 충돌 검사 생략)
 
 실물 순서: 보낼 명령 출력 → 시뮬 충돌 검사 → 팔이 mv_pos 근처인지 확인 → 아두이노 MOVE s (DONE 대기) → 팔 pre-place → 삽입 8 행을 한 경로로 (_move_real 에 [n, 6] 경로를 주면 중간 정지 없이 통과).
@@ -160,6 +161,7 @@ def run_real(X, Y, Z, port, can="can0", speed_deg_s=30.0, check=True, dry=False)
         _say(f"삽입 {len(rows) - 1} 행을 한 경로로 (중간 정지 없음)")
         skills._move_real(arm, rows[1:], None, speed_deg_s, name="삽입")
         _say(f"도착: 실측 관절 {np.round(arm.read(), 1).tolist()} deg")
+        _say(f"좌표계 보정하려면 접촉점 실측 뒤: goto_xyz.py {X:g} {Y:g} {Z:g} --measured X' Y' Z'")
     if ard is not None:
         ard.close()
     return True
@@ -232,8 +234,14 @@ def main():
     ap.add_argument("--speed", type=float, default=30.0, help="팔 관절 속도 deg/s (실물) / follow 배율 ×30 (시뮬)")
     ap.add_argument("--no-rail", action="store_true", help="레일은 보내지 않는다 (직접 놓은 상태에서 팔만)")
     ap.add_argument("--no-check", action="store_true", help="시뮬 충돌 검사 생략")
+    ap.add_argument("--measured", type=float, nargs=3, metavar=("X'", "Y'", "Z'"),
+                    help="좌표계 보정: X Y Z 로 간 뒤 실측한 컨테이너 좌표 [mm]. 움직이지 않고 calib.json 베이스 위치만 고친다")
     a = ap.parse_args()
     X, Y, Z = a.xyz
+    if a.measured:
+        r = planner.calibrate(a.xyz, a.measured)
+        _say(f"보정 Δ(실측 − 명령) = {np.round(r['delta_mm'], 2).tolist()} mm → {r['old']} → {r['new']} ({planner.CALIB_PATH})")
+        sys.exit(0)
     if a.sim:
         ok = sim_viewer(X, Y, Z, a.speed / 30.0)
     else:

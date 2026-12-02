@@ -23,7 +23,7 @@ class IntegratedScreen(ArmPanelMixin, CameraPanelMixin, RailPanelMixin, SuctionP
     def build(self):
         self._init_arm_state()
         self.outer.setContentsMargins(20, 16, 20, 16)
-        header = PageHeader("통합 제어", on_back=lambda: self.nav.go("dev_menu"))
+        header = PageHeader("통합 제어", on_back=lambda: self.nav.go("home", dev=True))
         self._build_real_toggle(header)
         self.outer.addWidget(header)
 
