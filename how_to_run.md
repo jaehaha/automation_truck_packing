@@ -1,9 +1,30 @@
 # 실행 방법
 
-## 0. 가장 쉬운 방법 — GUI 런처
+## 0. 가장 쉬운 방법 — 데스크톱 앱 (PySide6)
 
 ```bash
 conda activate capstone2
+pip install PySide6          # environment.yml 에 들어 있음 · 처음 한 번
+python manibox.py
+```
+
+`gui.py`(tkinter) 와 같은 기능을 새 UI 로 옮긴 것. 왼쪽 사이드바(홈 · 실행 · Algorithm Test · 통합 제어) + 상단 장치 바(Arduino · PiPER · wrist · overview 클릭으로 연결/해제) + 화면.
+코드는 `app/` 아래: `app/core/` 는 GUI 와 무관한 로직(subprocess · 시리얼 · CAN · 카메라 · sim 스크립트), `app/ui/` 는 화면.
+
+### 하나의 프로그램으로 빌드
+
+```bash
+conda activate capstone2
+bash build_app.sh            # pyinstaller ManiBox.spec → dist/ManiBox.app (Mac) · dist/ManiBox/ (Linux)
+```
+
+빌드된 앱은 파이썬 런타임과 이 저장소(`_internal/project/`)를 함께 담고 있어 conda 환경 없는 PC 에서도 실행된다.
+GUI 가 띄우는 `plan_moves.py` · `manager/main.py` · sim 스크립트는 `ManiBox --run <script>` 로 같은 번들 인터프리터에서 돈다.
+제약: Mac 에서 MuJoCo 뷰어 창(`manager/main.py`)은 mjpython 이 필요해 빌드 앱에서는 뜨지 않음 (시뮬 패널은 됨). Linux 는 뷰어도 동작.
+
+## 0-1. 예전 런처 — tkinter
+
+```bash
 python gui.py
 ```
 

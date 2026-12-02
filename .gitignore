@@ -3,3 +3,7 @@ __pycache__/
 logs/manibox_tests/
 manager/loaded.json
 manager/loaded_sim.json
+
+# PyInstaller
+build/
+dist/

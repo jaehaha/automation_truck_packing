@@ -23,3 +23,6 @@ dependencies:
       - opencv-contrib-python
       # GUI 테마 (gui.py, Sun Valley ttk — 없으면 기본 테마로 뜬다)
       - sv-ttk
+      # 데스크톱 앱 UI (manibox.py, app/) + 단일 프로그램 빌드 (build_app.sh)
+      - PySide6
+      - pyinstaller
