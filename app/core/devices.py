@@ -110,7 +110,7 @@ class DeviceManager:
             return
         port = arduino_port()
         self.log("note", f"[Arduino] {port} 연결 중… (아두이노 리셋 대기 2 s)\n")
-        LINK.connect(port, lambda ok: ok and LINK.send("INIT"))
+        LINK.connect(port, lambda ok: None)   # INIT 하지 않음 — 위치는 LINK 가 저장값으로 복원
 
     # ---------- PiPER CAN ----------
     def _toggle_piper(self):
@@ -274,6 +274,8 @@ class DeviceManager:
                         logged_ids, pending_ids, pending_n = None, None, 0
                         self.camera_markers.pop(role, None)
                     self.camera_frames[role] = time.monotonic()
+                    if role == "wrist":   # 표시만 상하·좌우 반전 (= 180° 회전) — 마커 인식·가르치기(camera_markers)·align 은 원본 영상 기준 그대로
+                        frame = cv2.flip(frame, -1)
                     self._camera_put(role, cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
                 capture.release()
                 capture = None

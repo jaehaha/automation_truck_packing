@@ -6,7 +6,8 @@
     calibrate((X, Y, Z), (X', Y', Z')) → 명령 좌표로 간 뒤 실측한 컨테이너 좌표로 calib.json 베이스 위치 보정
 
 lookup(unfixed_rail/test/rail_ik.npz) 은 베이스 좌표·공구 160 mm 기준이라 (Y, Z) → 베이스 (y, z) 변환과 s 계산에만 보정값이 들어간다.
-벽 검사(common.inside_walls) 는 베이스 기준 고정 치수 (폭 ±240, 바닥 620 아래) 그대로다.
+벽 검사는 _inside: 옆벽·바닥은 월드 고정 (컨테이너 실측 좌표 = 모델 월드), 천장(장착면) 은 베이스 기준 — 보정으로 베이스가 옮겨도 맞다.
+lookup 의 ok_wall 은 베이스가 가운데(280, 672) 라고 보고 미리 계산한 값이라 후보 거르기에 쓰지 않는다 (ok_ik + _inside 재검사).
 """
 import json
 import sys
@@ -33,6 +34,19 @@ def load_calib(path=CALIB_PATH) -> dict:
     return d
 
 
+WALL_Y = (280 - C.Y_HALF, 280 + C.Y_HALF)      # 옆벽 월드 y [mm] (40, 520)
+FLOOR_Z = 672 - C.FLOOR_DOWN                    # 바닥판 월드 z [mm] (52)
+
+
+def _inside(q, calib) -> bool:
+    """common.inside_walls 와 같은 검사 (팔꿈치·손목·플랜지를 반지름 R_ARM 구로) 를 calib 의 베이스 위치로.
+    base_y 280, base_z 672 (SIM_CALIB) 이면 inside_walls 와 같다."""
+    p = C.fk(q)[0][[2, 3, 5], :3, 3] * 1000
+    r = C.R_ARM - C.WALL_SLACK
+    Yw, Zw = calib["base_y_mm"] - p[:, 1], calib["base_z_mm"] - p[:, 2]
+    return bool(((Yw >= WALL_Y[0] + r) & (Yw <= WALL_Y[1] - r) & (Zw >= FLOOR_Z + r) & (p[:, 2] >= r)).all())
+
+
 def calibrate(commanded, measured, path=CALIB_PATH) -> dict:
     """좌표계 보정: (X, Y, Z) 를 명령해 간 뒤 실측한 컨테이너 좌표 (X', Y', Z') 로 calib.json 의 베이스 위치를 고친다.
     월드 = 베이스 + 팔 (평행이동만) 이라 실측 − 명령 차이를 base_x0/base_y/base_z 에 그대로 더하면 된다.
@@ -51,7 +65,7 @@ def candidates(X, Y, Z, calib, log):
     """→ [(s_mm, q_rad, contact_x_mm), …] 좋은 순. lookup 칸의 해를 seed 로 정확한 (y, z, R) 을 다시 푼다."""
     yb, zb = (calib["base_y_mm"] - Y) / 1000.0, (calib["base_z_mm"] - Z) / 1000.0            # 베이스 좌표 [m]
     iy = int(np.abs(LOOK["ys"] - yb * 1000).argmin()); ih = int(np.abs(C.FLOOR_DOWN - zb * 1000 - LOOK["hs"]).argmin())
-    offs, ok_wall, sig, qg = LOOK["offs"], LOOK["ok_wall"][iy, ih], LOOK["sigma"][iy, ih], LOOK["q_grid"][iy, ih]
+    offs, ok_wall, sig, qg = LOOK["offs"], LOOK["ok_ik"][iy, ih], LOOK["sigma"][iy, ih], LOOK["q_grid"][iy, ih]   # ok_ik: 벽은 _inside 로 다시 본다
     lo, hi = calib["rail_mm"]
     s_of = lambda off: X - calib["base_x0_mm"] - (off - C.TOOL_LEN + calib["tcp_mm"])      # 접촉x 는 공구 160 기준 → 실제 tcp 로 환산
     win = np.array([lo <= s_of(o) <= hi for o in offs])
@@ -64,7 +78,7 @@ def candidates(X, Y, Z, calib, log):
             break
         r = least_squares(RK.res5, qg[k], args=(np.array([yb, zb]),), bounds=(C.JOINT_LO, C.JOINT_HI), xtol=1e-10, ftol=1e-10)
         q = r.x
-        if not RK.converged(q, np.r_[np.nan, yb, zb]) or not C.inside_walls(C.fk(q))[0]:
+        if not RK.converged(q, np.r_[np.nan, yb, zb]) or not _inside(q, calib):
             continue
         cx = RK.contact_of(q)[0][0] * 1000
         s = s_of(cx)
@@ -84,7 +98,7 @@ def plan(X, Y, Z, calib, log):
         path, qk = [], q
         for dx in np.arange(-pre, 1e-9, step)[::-1]:
             qk = RK.pin_solve(qk, np.array([off / 1000.0 + dx, yb, zb]))
-            if qk is None or not C.inside_walls(C.fk(qk))[0]:
+            if qk is None or not _inside(qk, calib):
                 break
             path.append(qk)
         if len(path) == n_need:
@@ -93,6 +107,48 @@ def plan(X, Y, Z, calib, log):
             log.append(f"  채택 접촉x {off:+.1f} mm, s = {s:.0f} mm, 삽입 {len(rows)} 행, 관절 점프 최대 {jumps.max():.1f}°")
             return float(s), rows
         log.append(f"  접촉x {off:+.1f}: 삽입 경로 이어 풀기 실패 ({len(path)} 점) → 다음 후보")
+    return None
+
+
+def plan_down(X, Y, Z, calib, log):
+    """흡착컵이 연직 아래를 보는 자세로 (X, Y, Z) 에 — 좌표계 보정용 (컵 끝 아래 바닥에서 X, Y 를 바로 잴 수 있다).
+    → (s_mm, rows_deg [목표 위 … 목표], step_mm 간격으로 수직 하강) 또는 None. plan() 과 같은 형식이라 실행 코드는 같다.
+    레일은 목표에서 ±100 mm 비켜 선 곳부터 레일 창 안에서 처음 풀리는 곳. 컵 축 둘레 회전(roll) 은 자유."""
+    yb, zb = (calib["base_y_mm"] - Y) / 1000.0, (calib["base_z_mm"] - Z) / 1000.0
+    tcp, pre, step = calib["tcp_mm"] / 1000.0, calib["pre_mm"] / 1000.0, calib["step_mm"] / 1000.0
+    lo, hi = calib["rail_mm"]
+    lim_lo, lim_hi = np.asarray(C.JOINT_LO, float), np.asarray(C.JOINT_HI, float)
+
+    def solve(flange_xyz, seed):
+        def res(q):
+            F = C.fk(q)[0, 5]
+            return np.r_[(F[:3, 3] - flange_xyz) * 1000.0, (F[:3, 2] - [0.0, 0.0, 1.0]) * 100.0]   # 위치 mm, 컵 축 = 베이스 +z (아래)
+        r = least_squares(res, np.clip(seed, lim_lo, lim_hi), bounds=(lim_lo, lim_hi), xtol=1e-10, ftol=1e-10)
+        return r.x if np.abs(res(r.x)).max() < 0.05 and _inside(r.x, calib) else None
+
+    # 컵이 아래를 보는 자세는 낮은 곳에서만 닿는다 (손목 한계) → 목표 위 pre_mm 가 안 풀리면 10 mm 씩 낮춰서 시작한다
+    rng = np.random.default_rng(0)
+    for start_h in np.arange(pre, step - 1e-9, -0.010):
+        heights = np.r_[np.arange(start_h, 1e-9, -step), 0.0]              # 목표 위 start_h → 0
+        for off in (100, -100, 150, -150, 50, -50, 0, 200, -200, 250, -250, 300, -300):   # 팔 바로 아래(0)는 팔꿈치가 옆벽 밖으로 나간다
+            s = X - calib["base_x0_mm"] - off
+            if not lo <= s <= hi:
+                continue
+            flange = lambda h: np.array([off / 1000.0, yb, zb - tcp - h])
+            starts = [q for q in (solve(flange(heights[0]), rng.uniform(lim_lo, lim_hi)) for _ in range(12)) if q is not None]
+            for q in sorted(starts, key=lambda q: -np.minimum(q - lim_lo, lim_hi - q).min()):   # 관절 한계에서 먼 해부터
+                path = [q]
+                for h in heights[1:]:
+                    nxt = solve(flange(h), path[-1])
+                    if nxt is None or np.abs(np.degrees(nxt - path[-1])).max() > 10.0:
+                        break
+                    path.append(nxt)
+                if len(path) == len(heights):
+                    rows = np.degrees(path)
+                    log.append(f"  컵 아래로: 접촉x {off:+d} mm, s = {s:.0f} mm, 목표 위 {start_h * 1000:.0f} mm 에서 수직 하강 {len(rows)} 행, "
+                               f"관절 한계 여유 {np.degrees(np.minimum(path[-1] - lim_lo, lim_hi - path[-1]).min()):.1f}°")
+                    return float(s), rows
+        log.append(f"  컵 아래로: 목표 위 {start_h * 1000:.0f} mm 에서 시작하는 해 없음 → 더 낮게")
     return None
 
 

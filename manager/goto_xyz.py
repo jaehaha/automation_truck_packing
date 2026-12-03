@@ -7,8 +7,9 @@ gui.py 는 건드리지 않는다. 터미널에서 직접 부른다.
   python manager/goto_xyz.py 1095 130 120 --measured 1101 127 118             # 좌표계 보정: 거기로 간 뒤 실측한 좌표 → calib.json 베이스 위치 수정
       --can can0  --speed 30 (deg/s)  --no-rail (레일은 직접 놓고 팔만)  --no-check (시뮬 충돌 검사 생략)
 
-실물 순서: 보낼 명령 출력 → 시뮬 충돌 검사 → 팔이 mv_pos 근처인지 확인 → 아두이노 MOVE s (DONE 대기) → 팔 pre-place → 삽입 8 행을 한 경로로 (_move_real 에 [n, 6] 경로를 주면 중간 정지 없이 통과).
-해가 없거나 검사에 걸리면 아무 신호도 보내지 않는다. 돌아오기는 기존 mv_pos (GUI arm 화면 또는 test_play).
+실물 순서: 보낼 명령 출력 → 시뮬 충돌 검사 → 아두이노 MOVE s (DONE 대기) → 팔 pre-place → 삽입 8 행을 한 경로로 (_move_real 에 [n, 6] 경로를 주면 중간 정지 없이 통과).
+해가 없거나 검사에 걸리면 아무 신호도 보내지 않는다. 팔은 어느 자세에서든 출발한다 (mv_pos 일 필요 없음) —
+검사는 "레일 도착 후 지금 자세 → pre-place → 삽입" 만 본다. 지금 자세 그대로 레일이 가는 구간은 레일 현재 위치를 몰라 검사하지 않는다.
 레일은 미리 INITIALIZE 돼 있어야 한다 (GUI Rail 화면 Initialize, 0 = 투입 쪽 끝). 보정값: modules/arm/ik/xyz/calib.json.
 """
 from __future__ import annotations
@@ -26,7 +27,6 @@ import planner                                   # noqa: E402
 import skills                                    # noqa: E402
 
 PREFIX = "[xyz] "
-TRAVEL_TOL_DEG = 10.0          # 실물: 레일을 움직이기 전 팔이 mv_pos 에서 이만큼 안에 있어야 한다
 RAIL_TIMEOUT_S = 90.0
 
 
@@ -34,10 +34,11 @@ def _say(text):
     print(PREFIX + text, flush=True)
 
 
-def _plan(X, Y, Z, calib):
-    _say(f"목표 X {X:.0f} Y {Y:.0f} Z {Z:.0f} mm (베이스 x0 {calib['base_x0_mm']:.0f}, tcp {calib['tcp_mm']:.1f})")
+def _plan(X, Y, Z, calib, down=False):
+    """down=True 면 컵이 연직 아래를 보는 자세 (planner.plan_down, 보정용). 아니면 컵이 +X 를 보는 삽입 (planner.plan)."""
+    _say(f"목표 X {X:.0f} Y {Y:.0f} Z {Z:.0f} mm{' · 컵 아래로' if down else ''} (베이스 x0 {calib['base_x0_mm']:.0f}, tcp {calib['tcp_mm']:.1f})")
     log = []
-    p = planner.plan(X, Y, Z, calib, log)
+    p = (planner.plan_down if down else planner.plan)(X, Y, Z, calib, log)
     for line in log:
         _say(line.strip())
     if p is None:
@@ -45,11 +46,24 @@ def _plan(X, Y, Z, calib):
     return p
 
 
-def _to_sim(X, s_mm, calib):
-    """실물 (X, s) → 시뮬 모델 좌표 (X_sim, s_sim) [mm]. 모델 베이스는 레일 0 에서 x 210, tcp 147.5 라
-    점은 베이스 x0 차이만큼, 레일은 tcp 길이 차이만큼 옮겨야 모델 tcp 가 옮긴 점에 닿는다 (관절행은 같다)."""
+def _to_sim(X, s_mm, calib, down=False):
+    """실물 (X, s) → 시뮬 모델 좌표 (X_sim, s_sim) [mm]. calib.json 은 컨테이너 실측 모서리로 보정돼 모델 월드와 같은
+    좌표라 (벽·가벽이 같은 자리) 점은 그대로 두고, 레일만 옮겨 모델 베이스를 실물 베이스 자리에 둔다
+    (모델 베이스는 레일 0 에서 x 210). 컵을 +X 로 볼 때는 tcp 길이 차이 (160 − 147.5) 만큼 더 옮겨 모델 컵 끝이 실물 컵 끝에 온다.
+    컵이 아래를 보면 tcp 는 높이에만 들어 레일로 맞출 수 없다 (모델 컵이 12.5 mm 높다 — 바닥 검사가 그만큼 낙관적)."""
     M = planner.SIM_CALIB
-    return X + M["base_x0_mm"] - calib["base_x0_mm"], s_mm + calib["tcp_mm"] - M["tcp_mm"]
+    s_sim = s_mm + calib["base_x0_mm"] - M["base_x0_mm"]
+    if not down:
+        s_sim += calib["tcp_mm"] - M["tcp_mm"]
+    return X, s_sim
+
+
+def align_model(free, calib):
+    """실물 검사 전: 모델 캐리지 (베이스) 의 y·z 를 calib 의 실측 베이스로 옮긴다. _to_sim 은 레일(x) 만 맞추므로
+    이게 없으면 모델 팔이 실물보다 (280 − base_y, 672 − base_z) 만큼 어긋나 바닥 검사가 그만큼 틀린다. free = Stacker.free."""
+    st = getattr(free, "__self__", None)
+    if st is not None:
+        st.m.body_pos[st.m.body("carriage").id, 1:] = (calib["base_y_mm"] / 1000.0, calib["base_z_mm"] / 1000.0)
 
 
 def _waypoints(cur7, s_mm, rows_deg):
@@ -75,18 +89,39 @@ def commands(s_mm, rows, port, can):
 
 
 # ------------------------------------------------------------ 시뮬
-def run_sim(robot, X, Y, Z, speed: float = 0.3, free=None) -> bool:
-    """Robot.sim 으로 (좌표는 모델 월드). speed 는 Robot.follow 배율. → 도착했는가."""
-    p = _plan(X, Y, Z, planner.SIM_CALIB)
+def run_sim(robot, X, Y, Z, speed: float = 0.3, free=None, down=False, arm_first=False, plan=None) -> bool:
+    """Robot.sim 으로 (좌표는 모델 월드). speed 는 Robot.follow 배율. → 도착했는가.
+    plan = 미리 푼 (s_mm, rows_deg) (SIM_CALIB) 이면 IK 를 다시 풀지 않는다 (GUI pack 스킬 블럭)."""
+    p = plan if plan is not None else _plan(X, Y, Z, planner.SIM_CALIB, down)
     if p is None:
         return False
-    return exec_sim(robot, p, speed, free)
+    return exec_sim(robot, p, speed, free, arm_first)
 
 
-def exec_sim(robot, plan, speed: float = 0.3, free=None) -> bool:
-    """미리 푼 plan = (s_mm, rows_deg) (planner.plan, SIM_CALIB) 을 Robot.sim 으로 실행. demo.py 가 쓴다."""
+def _arm_first_waypoints(cur7, s_mm, rows_deg):
+    """팔 먼저: 지금 레일에서 pre-place → 삽입을 다 한 뒤 마지막 자세 그대로 레일만 s 로."""
+    cur7 = np.asarray(cur7, float)
+    return [cur7, *[np.r_[cur7[0], np.radians(r)] for r in rows_deg], np.r_[s_mm / 1000.0, np.radians(rows_deg[-1])]]
+
+
+def exec_sim(robot, plan, speed: float = 0.3, free=None, arm_first=False) -> bool:
+    """미리 푼 plan = (s_mm, rows_deg) (planner.plan, SIM_CALIB) 을 Robot.sim 으로 실행. demo.py 가 쓴다.
+    arm_first=True 면 팔을 지금 레일에서 끝까지 움직인 뒤 레일을 옮긴다 (GUI XYZ 블럭)."""
     s_mm, rows = plan
     state = robot.state()
+    if arm_first:
+        wps = _arm_first_waypoints(np.r_[state.rail, state.q], s_mm, rows)
+        if free is not None:
+            ok = _check(free, wps, "팔 이동 + 삽입 → 레일 이동")
+            robot.rail.command(state.rail); robot.arm.command(state.q)
+            if not ok:
+                return False
+        _say(f"팔 먼저: pre-place + 삽입 {len(rows) - 1} 단계 (레일 그대로)")
+        robot.follow(wps[:-1], speed=speed)
+        _say(f"레일 {s_mm:.0f} mm 로 이동")
+        robot.follow(wps[-2:], speed=speed)
+        _say("도착")
+        return True
     wps = _waypoints(np.r_[state.rail, state.q], s_mm, rows)
     if free is not None:
         ok = _check(free, wps, "이동 + 삽입")
@@ -138,10 +173,6 @@ def run_real(X, Y, Z, port, can="can0", speed_deg_s=30.0, check=True, dry=False)
     ard = Arduino(port) if port else None
     with real_arm_session(can, speed_deg_s) as arm:
         q_now = arm.ready()
-        far = float(np.max(np.abs(np.asarray(q_now, float) - skills.MV_POS_DEG)))
-        if port and far > TRAVEL_TOL_DEG:
-            _say(f"팔이 이동 자세(mv_pos) 가 아닙니다 (최대 {far:.1f}° 차이 > {TRAVEL_TOL_DEG:g}°) — 삽입된 채 레일을 끌 수 없습니다. 먼저 mv_pos. 움직이지 않습니다")
-            return False
         if check:
             from stacking import Stacker
             _, s_sim = _to_sim(X, s_mm, calib)
@@ -149,6 +180,7 @@ def run_real(X, Y, Z, port, can="can0", speed_deg_s=30.0, check=True, dry=False)
                 _say(f"시뮬 검사 불가: 모델 레일 범위 밖 (모델 좌표 {s_sim:.0f} mm) — 움직이지 않습니다 (--no-check 로 생략 가능)")
                 return False
             st = Stacker([1])
+            align_model(st.free, calib)
             # 레일이 먼저 s 에 도착한 뒤 팔이 움직이므로, 레일을 s_sim 에 둔 채 지금 관절에서 출발하는 팔 경로를 본다
             if not _check(st.free, _waypoints(np.r_[s_sim / 1000.0, np.radians(q_now)], s_sim, rows), "레일 도착 후 팔 이동 + 삽입"):
                 return False
@@ -167,29 +199,38 @@ def run_real(X, Y, Z, port, can="can0", speed_deg_s=30.0, check=True, dry=False)
     return True
 
 
-def run_real_gui(channel, X, Y, Z, on_feedback=None, speed_deg_s=30.0, on_rail=None, free=None) -> bool:
-    """GUI 개발자 모드 XYZ 탭 (실물 연동) 용. 팔을 enable 한 뒤 run_real_arm 을 한 번 부른다."""
+def run_real_gui(channel, X, Y, Z, on_feedback=None, speed_deg_s=30.0, on_rail=None, free=None, down=False, rail_now_mm=None,
+                 plan=None, calib=None) -> bool:
+    """GUI 개발자 모드 XYZ 탭 (실물 연동) 용. 팔을 enable 한 뒤 run_real_arm 을 한 번 부른다.
+    rail_now_mm 을 주면 (XYZ 블럭) 팔을 지금 레일에서 끝까지 움직인 뒤 레일을 옮긴다.
+    plan·calib = 미리 푼 (s_mm, rows_deg) 와 그때 쓴 보정값이면 IK 를 다시 풀지 않는다 (GUI pack 스킬 블럭)."""
     from arm import real_arm_session
 
     with real_arm_session(channel, speed_deg_s) as arm:
-        return run_real_arm(arm, X, Y, Z, on_feedback, speed_deg_s, on_rail, free)
+        return run_real_arm(arm, X, Y, Z, on_feedback, speed_deg_s, on_rail, free, down, rail_now_mm, plan, calib)
 
 
-def run_real_arm(arm, X, Y, Z, on_feedback=None, speed_deg_s=30.0, on_rail=None, free=None) -> bool:
+def run_real_arm(arm, X, Y, Z, on_feedback=None, speed_deg_s=30.0, on_rail=None, free=None, down=False, rail_now_mm=None,
+                 plan=None, calib=None) -> bool:
     """이미 enable 된 PiPER (real_arm_session 안) 로 (X, Y, Z) 이동. 여러 점을 이어서 갈 때 (demo.py) 쓴다.
-    레일은 GUI 가 시리얼을 잡고 있으므로 test_play 와 같은 [PLAY] RAIL_START / RAIL_WAIT 요청(stdin 응답)으로 보낸다.
+    레일은 GUI 가 시리얼을 잡고 있으므로 manager/play.py 의 [PLAY] RAIL_START / RAIL_WAIT 요청(stdin 응답)으로 보낸다.
     free 는 stacking.Stacker.free (시뮬 충돌 검사, None 이면 생략). 해 없음·자세 불량·검사 실패면 아무 신호도 보내지 않는다."""
-    calib = planner.load_calib()
-    p = _plan(X, Y, Z, calib)
+    if plan is not None and calib is not None:
+        _say(f"미리 푼 IK 사용: s = {plan[0]:.0f} mm, 삽입 {len(plan[1])} 행")
+        p = plan
+    else:
+        calib = planner.load_calib()
+        p = _plan(X, Y, Z, calib, down)
     if p is None:
         return False
-    return exec_real_arm(arm, X, p, on_feedback, speed_deg_s, on_rail, free, calib)
+    return exec_real_arm(arm, X, p, on_feedback, speed_deg_s, on_rail, free, calib, down, rail_now_mm)
 
 
-def exec_real_arm(arm, X, plan, on_feedback=None, speed_deg_s=30.0, on_rail=None, free=None, calib=None) -> bool:
+def exec_real_arm(arm, X, plan, on_feedback=None, speed_deg_s=30.0, on_rail=None, free=None, calib=None, down=False,
+                  rail_now_mm=None) -> bool:
     """미리 푼 plan = (s_mm, rows_deg) (planner.plan, load_calib()) 을 enable 된 PiPER 로 실행 (run_real_arm 과 같은 순서).
     X 는 시뮬 검사·미리보기 좌표 환산에만 쓴다. demo.py 가 쓴다."""
-    import test_play
+    import play
 
     calib = planner.load_calib() if calib is None else calib
     s_mm, rows = plan
@@ -197,12 +238,11 @@ def exec_real_arm(arm, X, plan, on_feedback=None, speed_deg_s=30.0, on_rail=None
     for c in commands(s_mm, rows, "GUI 아두이노 연결", "PiPER"):
         print("    " + c, flush=True)
     q_now = arm.ready()
-    far = float(np.max(np.abs(np.asarray(q_now, float) - skills.MV_POS_DEG)))
-    if far > TRAVEL_TOL_DEG:
-        _say(f"팔이 이동 자세(mv_pos) 가 아닙니다 (최대 {far:.1f}° 차이 > {TRAVEL_TOL_DEG:g}°) — 삽입된 채 레일을 끌 수 없습니다. 먼저 mv_pos. 움직이지 않습니다")
-        return False
-    _, s_sim = _to_sim(X, s_mm, calib)          # 시뮬 미리보기는 모델 좌표 (레일 +12.5 mm)
+    _, s_sim = _to_sim(X, s_mm, calib, down)    # 시뮬 미리보기는 모델 좌표 (레일 +12.5 mm, 컵 아래로면 그대로)
+    if rail_now_mm is not None:
+        return _exec_real_arm_first(arm, s_mm, rows, s_sim, s_sim - s_mm + rail_now_mm, q_now, on_feedback, speed_deg_s, on_rail, free, calib)
     if free is not None:
+        align_model(free, calib)
         if not 0 <= s_sim <= 1000:
             _say(f"시뮬 검사 불가: 모델 레일 범위 밖 (모델 좌표 {s_sim:.0f} mm) — 움직이지 않습니다")
             return False
@@ -212,14 +252,43 @@ def exec_real_arm(arm, X, plan, on_feedback=None, speed_deg_s=30.0, on_rail=None
         if not ok:
             return False
     _say(f"레일 MOVE {s_mm:.3f} → DONE 대기")
-    test_play._request(f"RAIL_START {s_mm:.3f}")
-    test_play._request("RAIL_WAIT")
+    play.request(f"RAIL_START {s_mm:.3f}")
+    play.request("RAIL_WAIT")
     if on_rail is not None:
         on_rail(s_sim)
     _say(f"팔 pre-place: {np.round(rows[0], 1).tolist()}")
     skills._move_real(arm, rows[0], on_feedback, speed_deg_s, name="pre-place")
     _say(f"삽입 {len(rows) - 1} 행을 한 경로로 (중간 정지 없음)")
     skills._move_real(arm, rows[1:], on_feedback, speed_deg_s, name="삽입")
+    _say(f"도착: 실측 관절 {np.round(arm.read(), 1).tolist()} deg")
+    return True
+
+
+def _exec_real_arm_first(arm, s_mm, rows, s_sim, now_sim, q_now, on_feedback, speed_deg_s, on_rail, free, calib) -> bool:
+    """팔 먼저: 지금 레일 (모델 좌표 now_sim) 에서 pre-place → 삽입을 다 한 뒤 레일을 s 로. 검사는 레일 이동 구간까지 본다."""
+    import play
+
+    if on_rail is not None:
+        on_rail(now_sim)
+    if free is not None:
+        align_model(free, calib)
+        if not (0 <= s_sim <= 1000 and 0 <= now_sim <= 1000):
+            _say(f"시뮬 검사 불가: 모델 레일 범위 밖 (지금 {now_sim:.0f}, 목표 {s_sim:.0f} mm) — 움직이지 않습니다")
+            return False
+        ok = _check(free, _arm_first_waypoints(np.r_[now_sim / 1000.0, np.radians(q_now)], s_sim, rows), "팔 이동 + 삽입 → 레일 이동")
+        if on_feedback is not None:
+            on_feedback(q_now)
+        if not ok:
+            return False
+    _say(f"팔 먼저 (레일 그대로): pre-place {np.round(rows[0], 1).tolist()}")
+    skills._move_real(arm, rows[0], on_feedback, speed_deg_s, name="pre-place")
+    _say(f"삽입 {len(rows) - 1} 행을 한 경로로 (중간 정지 없음)")
+    skills._move_real(arm, rows[1:], on_feedback, speed_deg_s, name="삽입")
+    _say(f"레일 MOVE {s_mm:.3f} → DONE 대기")
+    play.request(f"RAIL_START {s_mm:.3f}")
+    play.request("RAIL_WAIT")
+    if on_rail is not None:
+        on_rail(s_sim)
     _say(f"도착: 실측 관절 {np.round(arm.read(), 1).tolist()} deg")
     return True
 

@@ -23,5 +23,9 @@ PACKING_DIR = ROOT / "modules" / "packing_algorithm"
 ICON_PATH = ROOT / "assets" / "icon.png"
 KB_TARGET_MARKER = ROOT / "modules" / "camera" / "target_marker.json"   # skills.TARGET_MARKER 와 같은 파일
 KB_STORAGE = ROOT / "modules" / "arm" / "storage.json"                   # [[j1..j6 deg], ...]
+# 적재 공간 기준 (입구 끝 X 0 · 옆벽 Y 0 · 바닥판 윗면 Z 0, 자로 잰 mm) → 모델 월드 mm 로 더할 값. XYZ 탭이 쓴다.
+XYZ_ORIGIN_WORLD_MM = (41.0, 40.0, 52.0)   # moves.json container_origin: 입구 x 41, 옆벽 y 40, 바닥 z 52
+CONTAINER_MM = (1220.0, 480.0)              # 실측 적재 공간 깊이 X · 폭 Y
+RAIL_STATE = ROOT / "logs" / "rail_position.json"                        # 마지막 레일 위치 — 아두이노 재연결 때 MEASURE 로 복원
 
 DEFAULT_PORT = "/dev/tty.usbmodem0001" if IS_MAC else "/dev/ttyACM0"

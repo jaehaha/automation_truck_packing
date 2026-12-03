@@ -303,7 +303,7 @@ def run_real_skill(channel, name, on_feedback=None, speed_deg_s=30.0):
 @contextlib.contextmanager
 def real_arm_session(channel, speed_deg_s=30.0):
     """다른 팔 동작과 겹치지 않게 잠근 뒤 PiPER 를 enable 해 넘겨준다. 끝나면 CAN 을 닫는다.
-    여러 스킬을 한 번의 enable 로 이어 실행할 때 (test play 등) 쓴다."""
+    여러 스킬을 한 번의 enable 로 이어 실행할 때 (사이클·demo 등) 쓴다."""
     import fcntl
 
     with MOTION_LOCK.open("a") as lockfile:

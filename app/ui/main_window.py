@@ -12,6 +12,7 @@ from app.core.serial_link import LINK
 from app.core.viewer_dock import try_place_viewer
 from app.paths import ICON_PATH
 from app.ui.screens.base import Screen
+from app.ui.theme import QSS, QSS_LIGHT
 from app.ui.screens.developer import AlgorithmDevScreen
 from app.ui.screens.execution import ExecutionInferenceScreen, ExecutionInputScreen, ExecutionRunScreen
 from app.ui.screens.integrated import IntegratedScreen
@@ -113,6 +114,10 @@ class MainWindow(QMainWindow):
             old.teardown()
             self.stack.removeWidget(old)
             old.deleteLater()
+        basic = key.startswith("exec_") or (key == "home" and not kwargs.get("dev"))   # 기본 모드 = 라이트, 개발자 = 다크
+        qss = QSS_LIGHT if basic else QSS
+        if QApplication.instance().styleSheet() != qss:
+            QApplication.instance().setStyleSheet(qss)
         screen = SCREENS[key](self, **kwargs)
         self.current = screen
         screen.build()

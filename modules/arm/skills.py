@@ -46,7 +46,7 @@ import transform as cf                              # noqa: E402
 # ===== 사용자 보정값 (실측·녹화로 채워 넣기) — 전부 CF 기준 m =====
 
 # 접촉 전에 멈추는 호버 높이 (PACK_Z 는 align_real 이 쓴다)
-ALIGN_OFFSET_PACK_Z: float = 0.020     # 접촉 자세에서 위로 20 mm 에 호버
+ALIGN_OFFSET_PACK_Z: float = 0.020     # 접촉 자세에서 컵 축 반대로 20 mm 물러난 곳에 호버
 ALIGN_OFFSET_UNPACK_X: float = 0.020   # 꺼내기 전 상자 옆면 앞 20 mm 에 호버
 
 # 호버 뒤 "접촉까지 이동" 하는 양 (흡착 ON 직전 자세) — 지금은 쓰는 곳 없음
@@ -73,40 +73,40 @@ def _load_demo(name: str):
     return z["waypoints"]
 
 def reset(robot, speed: float = 10):
-    """레일은 0 으로, 관절(j1~j6) 은 MV_POS_DEG 로 동시에 복귀.
-
-    robot.follow 가 매 보간 step 에서 `rail.command(x)` + `arm.command(q)` 를 함께 호출해
-    레일과 관절이 같은 시간 동안 선형으로 목표까지 이동한다.
-    실물은 reset_real (관절) + 아두이노 MOVE 0 (레일, GUI 가 전송) 으로 나눠 동시에 구동.
-    """
+    """먼저 관절(j1~j6) 을 MV_POS_DEG 로 (레일 그대로), 그 다음 레일 0 — 팔이 접힌 뒤에 레일이 움직이도록 순서대로.
+    실물은 reset_real (관절) 이 끝난 뒤 아두이노 MOVE 0 (GUI 통합 제어 reset · demo.home)."""
     state = robot.state()
     cur = np.concatenate(([state.rail], state.q))     # [rail, j1..j6] 현재
-    tgt = np.r_[0.0, np.radians(MV_POS_DEG)]           # 레일 0, 관절 MV_POS_DEG
-    robot.follow([cur, tgt], speed=speed)
+    folded = np.r_[state.rail, np.radians(MV_POS_DEG)]
+    robot.follow([cur, folded], speed=speed)
+    robot.follow([folded, np.r_[0.0, np.radians(MV_POS_DEG)]], speed=speed)
 
 
-MV_POS_DEG = np.array([-2.9, 3.1, 0.0, 0.0, 5.9, 0.0])  # mv_pos 목표 관절각 [j1..j6], deg
+MV_POS_DEG = np.array([87.1, 3.1, 0.0, 0.0, 5.9, 0.0])  # mv_pos 목표 관절각 [j1..j6], deg. 90° 회전 장착이라 예전 값에 J1 +90 (실물에서 다시 가르쳐 확인)
+MV_POS_RAIL_MM = 100.0   # GUI mv_pos 버튼: 팔과 동시에 보낼 레일 위치 (아두이노 mm)
 
 
-def mv_pos(robot, speed: float = 0.3):
+def mv_pos(robot, speed: float = 0.3, rail_mm: float | None = None):
     """speed 는 deg/s 가 아니라 Robot.follow 의 속도 배율 (1.0 ≈ 86 deg/s, 0.3 ≈ 26 deg/s).
     GUI 는 '팔 속도 (deg/s)' 값을 배율로 환산해 넘기므로 이 기본값을 쓰지 않는다.
 
-    레일 이동 자세로 이동 — 관절(j1~j6) 만 MV_POS_DEG 로. 레일은 현재 위치 유지.
+    레일 이동 자세로 이동 — 관절(j1~j6) 을 MV_POS_DEG 로. rail_mm=None 이면 레일 유지, 주면 동시에 그 위치로
+    (GUI 버튼은 MV_POS_RAIL_MM. 실물은 mv_pos_real + 아두이노 MOVE 를 GUI 가 동시에 보낸다).
 
     rail 이동 중에도 팔이 프레임·벽에 안 걸리는 "운반 자세" 역할.
     reset 과 차이: reset 은 레일도 0 으로, mv_pos 는 레일 유지.
     """
     state = robot.state()
     cur = np.concatenate(([state.rail], state.q))                    # [rail, j1..j6] 현재
-    tgt = np.r_[state.rail, np.radians(MV_POS_DEG)]                  # 레일 유지, 관절 MV_POS_DEG
+    rail = state.rail if rail_mm is None else rail_mm / 1000.0
+    tgt = np.r_[rail, np.radians(MV_POS_DEG)]
     robot.follow([cur, tgt], speed=speed)
 
 
 REAL_MAX_SPEED_DEG_S = 150.0  # 실물 이동 허용 최대 관절 속도 (임시 상향 — 실물 검증 전)
 REAL_TRACKING_TOL_DEG = 3.0  # 명령-실측 허용 오차 기본값 (run_cartesian_test 와 같은 기준)
 REAL_LIMIT_SLACK_DEG = 0.5   # 출발 자세의 실측이 관절 한계를 이만큼까지 넘는 것은 한계 위로 본다
-REAL_TRACKING_LAG_S = 0.15   # 허용할 추종 지연 시간 (s). 50 deg/s 실측 지연 약 0.11 s + 여유
+REAL_TRACKING_LAG_S = 0.25   # 허용할 추종 지연 시간 (s). 실측 지연: 50 deg/s 약 0.11 s, 상자 들고 100 deg/s J1 약 0.19 s + 여유
 
 
 def _move_real(arm, goal_deg, on_feedback=None, speed_deg_s: float = 30.0, name: str = "목표"):
@@ -151,7 +151,7 @@ def _move_real(arm, goal_deg, on_feedback=None, speed_deg_s: float = 30.0, name:
             if now >= deadline:
                 raise MotionFault(f"관절이 제한 시간 안에 {name} 자세에 도달하지 못했습니다.")
             # 팔이 막히거나 멈춘 경우를 잡는다. 펌웨어 MOVE_J 가 명령을 약간 늦게 따라오는 건 허용.
-            # 팔은 명령보다 늘 조금 늦으므로 속도 × 지연시간만큼 더 허용 (10 → 4.5°, 50 → 10.5°, 100 → 18°)
+            # 팔은 명령보다 늘 조금 늦으므로 속도 × 지연시간만큼 더 허용 (10 → 5.5°, 50 → 15.5°, 100 → 28°)
             tolerance = REAL_TRACKING_TOL_DEG + speed_deg_s * REAL_TRACKING_LAG_S
             error = np.abs(measured - target)
             if np.max(error) > tolerance:
@@ -192,7 +192,7 @@ def reset_real(arm, on_feedback=None, speed_deg_s: float = 30.0):
     _move_real(arm, MV_POS_DEG, on_feedback, speed_deg_s, name="reset")
 
 
-POWER_OFF_DEG = np.array([-2.8, 65.0, -104.0, -2.0, 39.9, 0.0])  # 전원 끄기 전 휴식 자세 [j1..j6], deg
+POWER_OFF_DEG = np.array([87.2, 65.0, -104.0, -2.0, 39.9, 0.0])  # 전원 끄기 전 휴식 자세 [j1..j6], deg (J1 +90: 90° 회전 장착)
 
 
 def power_off(arm, on_feedback=None, speed_deg_s: float = 30.0):
@@ -206,17 +206,20 @@ def power_off(arm, on_feedback=None, speed_deg_s: float = 30.0):
     arm.disable()
 
 
-# approach_to_buffer 경로 — 위에서부터 한 행씩 차례로 이동 [j1..j6], deg.
-# GUI 키보드 모드의 Enter 로 기록한 값 (modules/arm/storage.json) 을 옮겨 적은 것. 행을 추가/수정하면 경로가 바뀐다.
-APPROACH_TO_BUFFER_PATH_DEG = np.array([
-    [-2.8, 3.2, -66.0, 0.0, 66.8, 0.0],
-    [-2.8, 3.2, -164.0, 0.0, 66.9, 0.0],
-])
+def load_joint(name: str) -> np.ndarray:
+    """joints/<name>.json (GUI 통합 제어 Get Joint 탭에서 저장) 의 관절값 [j1..j6] deg."""
+    import json
+    return np.array(json.loads((PROJECT_ROOT / "joints" / f"{name}.json").read_text(encoding="utf-8"))["q_deg"], float)
+
+
+# approach_to_buffer 경로 [n, 6] deg — joints/approach_to_buffer.json 한 자세. Get Joint 로 다시 저장하면 바뀐다.
+APPROACH_TO_BUFFER_PATH_DEG = load_joint("approach_to_buffer")[None]
 
 # ---------- align: 손목 카메라 마커가 "저장해 둔 모습" 으로 보이는 자세를 cuRobo V2 IK 로 ----------
 # 목표 모습은 GUI 키보드 모드의 Shift 로 저장한다 (modules/camera/target_marker.json — 마커 네 코너 픽셀·영상 크기·
 # 그때 관절각). align 은 지금 보이는 마커와 비교해, 카메라가 마커를 그 방향·크기로 다시 보게 되는 플랜지 자세를 구한다.
-# APPROACH_TO_BUFFER_PATH_DEG 의 마지막 행이 "관측 자세" — 손목 카메라에 상자 윗면 마커가 보이는 대략적인 위치면 된다.
+# APPROACH_TO_BUFFER_PATH_DEG (joints/approach_to_buffer.json) 가 "관측 자세" — 손목 카메라에 상자 마커가 보이는 대략적인 위치면 된다.
+# 실물 (align_real) 은 가르친 값만 쓴다: approach_to_buffer → 키보드 모드 Shift (마커 모습) → 컵을 마커 가운데에 대고 Ctrl+Shift (접촉 자세).
 #
 # 좌표계: PiPER base_link (= piper_sdk FK = URDF base_link, 서로 0.1 mm 이내로 일치 확인).
 # cuRobo 로봇 설정은 URDF 로 만든다 (도구 프레임 link6 = 플랜지):
@@ -225,7 +228,7 @@ APPROACH_TO_BUFFER_PATH_DEG = np.array([
 #       --asset-path modules/packing_algorithm/rig/piper --output modules/arm/curobo/piper.yml
 CUROBO_ROBOT_YML = HERE / "curobo" / "piper.yml"
 TARGET_MARKER = MODULES_DIR / "camera" / "target_marker.json"
-ALIGN_SPEED_DEG_S = 15.0      # align 은 호출 측 속도와 상관없이 항상 이 관절 속도로 움직인다
+ALIGN_SPEED_DEG_S = 40.0      # align 은 호출 측 속도와 상관없이 항상 이 관절 속도로 움직인다
 IK_MAX_JUMP_DEG = 60.0        # IK 해가 기준 자세에서 이보다 크게 벗어나면 (팔꿈치 뒤집힘 등) 거부
 # ↓ 실측 보정값 — 채우기 전에는 align 이 동작하지 않고 오류를 낸다 (추정값으로 움직이지 않게)
 T_FLANGE_CAM = None           # 4x4, 플랜지(link6) → 손목 카메라(OpenCV: z 전방, y 아래). hand-eye 보정 결과
@@ -334,9 +337,10 @@ def plan_align(frame_bgr, K, dist, q_obs_deg, marker_size_m) -> tuple[int, np.nd
 
 
 def approach_to_buffer(robot, speed: float = 0.3):
-    """투입 공간 위 관측 자세로 — APPROACH_TO_BUFFER_PATH_DEG 를 한 행씩 이동. 레일은 유지.
+    """투입 공간 위 관측 자세로 — 관절만 APPROACH_TO_BUFFER_PATH_DEG 로. 레일은 지금 위치 유지.
 
     speed 는 Robot.follow 배율 (mv_pos 와 같음). 상자를 잡으러 내려가는 것은 이 뒤의 align 이 한다.
+    실물은 approach_to_buffer_real.
     """
     state = robot.state()
     cur = np.concatenate(([state.rail], state.q))
@@ -376,9 +380,15 @@ ALIGN_MAX_STEP_DEG = 3.0    # 한 번에 움직이는 관절 최대 각도
 ALIGN_MAX_TOTAL_DEG = 30.0  # 시작 자세에서 이보다 멀어지면 중단 (엉뚱한 쪽으로 가는 것 방지)
 
 
-def servo_to_marker(read_q, move_to, see, target_px, limits_deg=None) -> np.ndarray:
+ALIGN_J_REUSE_DEG = 5.0     # 저장해 둔 "관절 → 픽셀" 관계는 그때 시작 자세에서 이 안일 때만 다시 쓴다
+
+
+def servo_to_marker(read_q, move_to, see, target_px, limits_deg=None, cache=None) -> np.ndarray:
     """see() → 지금 마커 코너 (4,2) px. 코너가 target_px 에 겹칠 때까지 move_to(관절각 deg). 최종 관절각 반환.
-    limits_deg = (하한[6], 상한[6]) 을 주면 그 안에서만 움직인다."""
+    limits_deg = (하한[6], 상한[6]) 을 주면 그 안에서만 움직인다.
+    cache = 파일 경로를 주면 성공했을 때의 "관절 → 픽셀" 관계를 저장하고, 다음에 같은 목표·비슷한 시작 자세면
+    관절마다 움직여 보는 탐색 (7 번 이동) 을 건너뛴다. 못 맞추면 파일을 지워 다음에는 다시 탐색한다."""
+    import json
     from scipy.optimize import lsq_linear
 
     lo, hi = (np.full(6, -np.inf), np.full(6, np.inf)) if limits_deg is None else limits_deg
@@ -386,20 +396,32 @@ def servo_to_marker(read_q, move_to, see, target_px, limits_deg=None) -> np.ndar
     q0 = np.clip(np.asarray(read_q(), float), lo, hi)
     move_to(q0)   # 한계 밖에 걸쳐 있으면 먼저 안으로 (보통은 제자리)
     c0 = np.asarray(see(), float).ravel()
-    J = np.zeros((8, 6))
-    for j in range(6):
-        q = q0.copy()
-        probe = ALIGN_PROBE_DEG if q[j] + ALIGN_PROBE_DEG <= hi[j] else -ALIGN_PROBE_DEG   # 상한에 붙어 있으면 반대쪽으로
-        q[j] += probe
-        move_to(q)
-        J[:, j] = (np.asarray(see(), float).ravel() - c0) / probe
-    move_to(q0)
+    J = None
+    if cache is not None and cache.exists():
+        try:
+            old = json.loads(cache.read_text(encoding="utf-8"))
+            if np.allclose(old["target_px"], target) and np.abs(np.asarray(old["q0_deg"]) - q0).max() <= ALIGN_J_REUSE_DEG:
+                J = np.asarray(old["J"], float).reshape(8, 6)
+                print("[align] 저장해 둔 관절→픽셀 관계를 다시 씀 (탐색 생략)", flush=True)
+        except (OSError, ValueError, KeyError):
+            pass
+    if J is None:
+        J = np.zeros((8, 6))
+        for j in range(6):
+            q = q0.copy()
+            probe = ALIGN_PROBE_DEG if q[j] + ALIGN_PROBE_DEG <= hi[j] else -ALIGN_PROBE_DEG   # 상한에 붙어 있으면 반대쪽으로
+            q[j] += probe
+            move_to(q)
+            J[:, j] = (np.asarray(see(), float).ravel() - c0) / probe
+        move_to(q0)
     q, c = np.asarray(read_q(), float), np.asarray(see(), float).ravel()
     for i in range(ALIGN_MAX_ITERS):
         err = c - target
         px = float(np.mean(np.linalg.norm(err.reshape(4, 2), axis=1)))
         print(f"[align] {i}: 마커 오차 {px:.1f} px", flush=True)
         if px <= ALIGN_TOL_PX:
+            if cache is not None:
+                cache.write_text(json.dumps({"target_px": target.tolist(), "q0_deg": q0.tolist(), "J": J.tolist()}), encoding="utf-8")
             return q
         # 관절 한계와 한 번 이동량 안에서 오차를 가장 줄이는 dq — 한계에 걸린 관절 몫은 다른 관절이 맡는다
         dq = lsq_linear(J, -err, bounds=(np.maximum(lo - q, -ALIGN_MAX_STEP_DEG),
@@ -412,10 +434,12 @@ def servo_to_marker(read_q, move_to, see, target_px, limits_deg=None) -> np.ndar
         if moved @ moved > 1e-6:   # 실제 움직임으로 "관절 → 픽셀" 관계를 고친다 (Broyden)
             J += np.outer(c_new - c - J @ moved, moved) / (moved @ moved)
         q, c = q_new, c_new
+    if cache is not None:
+        cache.unlink(missing_ok=True)
     raise MotionFault(f"align: {ALIGN_MAX_ITERS}번 안에 {ALIGN_TOL_PX:g} px 안으로 못 맞췄습니다.")
 
 
-UP_IN_BASE = np.array([0.0, 0.0, -1.0])   # PiPER 는 캐리지 아래에 뒤집혀 달려 있다 → 위쪽 = base_link -z
+UP_IN_BASE = np.array([0.0, 0.0, -1.0])   # PiPER 는 캐리지 아래에 뒤집혀 달려 있다 → 위쪽 = base_link -z (test/align 이 쓴다)
 
 
 def contact_flange_goals(T_view, T_view_saved, T_contact_saved) -> tuple[np.ndarray, np.ndarray]:
@@ -423,11 +447,12 @@ def contact_flange_goals(T_view, T_view_saved, T_contact_saved) -> tuple[np.ndar
 
     마커가 저장 때와 똑같이 보이면 플랜지와 마커의 상대 위치도 저장 때와 같다 → 가르칠 때
     "관측 → 접촉" 으로 플랜지가 움직인 만큼을 지금 자세에 그대로 얹으면 컵이 같은 곳에 닿는다 (카메라 불필요).
-    호버는 접촉 자세에서 위로 ALIGN_OFFSET_PACK_Z — 옆으로 긁지 않고 수직으로 내려가게.
+    호버는 접촉 자세에서 컵 축 (플랜지 +z) 반대로 ALIGN_OFFSET_PACK_Z 물러난 곳 — 마커 면이 위를 보든 옆을 보든
+    옆으로 긁지 않고 면에 수직으로 들어가게.
     """
     contact = T_view @ np.linalg.inv(T_view_saved) @ T_contact_saved
     hover = contact.copy()
-    hover[:3, 3] += UP_IN_BASE * ALIGN_OFFSET_PACK_Z
+    hover[:3, 3] -= contact[:3, 2] * ALIGN_OFFSET_PACK_Z
     return hover, contact
 
 
@@ -488,7 +513,8 @@ def align_real(arm, on_feedback=None, speed_deg_s: float = 30.0, expect_id: int 
         print(f"[align] 마커 ID{target_id[0]}", flush=True)
         try:
             q = servo_to_marker(arm.read, lambda q: _move_real(arm, q, on_feedback, ALIGN_SPEED_DEG_S, name="align"),
-                                see, saved["corners_px"], (LIMITS_DEG[:, 0], LIMITS_DEG[:, 1]))
+                                see, saved["corners_px"], (LIMITS_DEG[:, 0], LIMITS_DEG[:, 1]),
+                                cache=TARGET_MARKER.with_name("align_jacobian.json"))
         except NoMarker as lost:   # 움직이기 시작한 뒤에 놓친 것은 "상자 없음" 이 아니라 오류다
             raise MotionFault(f"align: 맞추는 도중 마커를 놓쳤습니다 — {lost}") from None
     finally:
@@ -499,7 +525,13 @@ def align_real(arm, on_feedback=None, speed_deg_s: float = 30.0, expect_id: int 
         return target_id[0]
     hover, contact = contact_flange_goals(flange_pose(q), flange_pose(saved["q_deg"]), flange_pose(saved["contact_q_deg"]))
     q_ref = q + np.asarray(saved["contact_q_deg"], float) - np.asarray(saved["q_deg"], float)   # 가르칠 때와 비슷한 팔 모양
-    q_hover, q_contact = solve_ik(hover, q_ref), solve_ik(contact, q_ref)
+    print(f"[align] 관측 자세 {np.round(q, 1)} (가르친 관측 {np.round(saved['q_deg'], 1)})", flush=True)
+    try:
+        q_hover, q_contact = solve_ik(hover, q_ref), solve_ik(contact, q_ref)
+    except MotionFault as fault:   # 어디가 안 닿는지 남긴다 (상자가 가르칠 때보다 멀거나 돌아가 있으면 여기서 걸린다)
+        raise MotionFault(f"{fault} · 접촉 목표 플랜지 {np.round(contact[:3, 3] * 1000)} mm "
+                          f"(가르친 접촉 {np.round(flange_pose(saved['contact_q_deg'])[:3, 3] * 1000)} mm), "
+                          f"관측 자세가 가르친 값과 최대 {np.abs(q - np.asarray(saved['q_deg'], float)).max():.1f}° 다름") from None
     print(f"[align] 호버 {np.round(q_hover, 1)} · 접촉 {np.round(q_contact, 1)}", flush=True)
     _move_real(arm, q_hover, on_feedback, ALIGN_SPEED_DEG_S, name="align 호버")
     _move_real(arm, q_contact, on_feedback, ALIGN_SPEED_DEG_S, name="align 접촉")
@@ -509,12 +541,12 @@ def align_real(arm, on_feedback=None, speed_deg_s: float = 30.0, expect_id: int 
 
 def approach_to_buffer_real(arm, on_feedback=None, speed_deg_s: float = 30.0):
     """실물 PiPER 를 APPROACH_TO_BUFFER_PATH_DEG 의 행 순서대로 이동 (arm 은 이미 enable 상태여야 함).
-    각 행에 도착을 확인한 뒤 다음 행으로 간다."""
+    각 행에 도착을 확인한 뒤 다음 행으로 간다. 레일은 움직이지 않는다."""
     for i, row in enumerate(APPROACH_TO_BUFFER_PATH_DEG, start=1):
         _move_real(arm, row, on_feedback, speed_deg_s, name=f"approach_to_buffer {i}/{len(APPROACH_TO_BUFFER_PATH_DEG)}")
 
 
-PACKING_DEG = np.array([-2.9, 41.0, -78.9, 0.0, 47.8, 0.0])  # packing 자세 [j1..j6], deg
+PACKING_DEG = np.array([87.1, 41.0, -78.9, 0.0, 47.8, 0.0])  # packing 자세 [j1..j6], deg (J1 +90: 90° 회전 장착)
 
 
 def packing(robot, speed: float = 0.3):

@@ -1,0 +1,1 @@
+{"pack": ["pack:1120,90,40", "pack:1120,90,128", "pack:1120,90,288", "pack:1120,90,368"], "unpack": [], "idle": ["suction_on", "suction_off", "reset", "approach_to_buffer", "align", "xyz:500,240,20,down", "mv_pos"]}

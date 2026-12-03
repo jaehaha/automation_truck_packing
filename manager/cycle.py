@@ -24,9 +24,9 @@
   python manager/cycle.py check            # 아직 확정하지 않은 값 목록
   python manager/cycle.py loaded           # 지금 실려 있다고 기록된 상자
 
-실행은 test play 와 같은 방식 (GUI 개발자 모드의 "적재 사이클" / "하차 사이클" 버튼):
+실행 (GUI 개발자 모드의 "적재 사이클" / "하차 사이클" 버튼):
   run_sim  — Robot.sim 하나로 전부 시뮬. 마커는 볼 수 없으므로 align 은 건너뛰고 ID 를 인자로 받는다.
-  run_real — 팔은 이 프로세스가 PiPER CAN 으로, 레일·흡착은 GUI 에 `[PLAY] <요청>` 으로 (manager/test_play.py 와 같은 약속).
+  run_real — 팔은 이 프로세스가 PiPER CAN 으로, 레일·흡착은 GUI 에 `[PLAY] <요청>` 으로 (manager/play.py).
 """
 from __future__ import annotations
 
@@ -208,7 +208,7 @@ class SimRig:
         self._follow(rows)
 
     def approach_to_buffer(self):
-        skills.approach_to_buffer(self.robot, self.speed)
+        skills.approach_to_buffer(self.robot, self.speed)   # 레일은 travel 이 buffer.rail_mm 으로 맞춤
 
     def align(self, expect_id, wait_s):
         if expect_id is None:
@@ -237,8 +237,8 @@ class RealRig:
     real = True
 
     def __init__(self, arm, on_feedback=None, speed_deg_s: float = 30.0, on_rail=None):
-        import test_play
-        self._request = test_play._request
+        import play
+        self._request = play.request
         self.arm, self.on_rail = arm, on_rail
         self.kw = dict(on_feedback=on_feedback, speed_deg_s=speed_deg_s)
 

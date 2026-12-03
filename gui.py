@@ -606,8 +606,8 @@ class Navigator:
             return
         port = self._arduino_port()
         self._log("note", f"[Arduino] {port} 연결 중… (아두이노 리셋 대기 2 s)\n")
-        # 포트를 열면 아두이노가 리셋되어 레일 위치를 잊으므로, 연결되자마자 INIT (지금 위치 = 0 mm, 레일은 안 움직임)
-        LINK.connect(port, lambda ok: ok and LINK.send("INIT"))
+        # 자동 INIT 하지 않음 — 레일 위치는 Rail 탭 Initialize / 실측 위치로 직접 맞춘다
+        LINK.connect(port, lambda ok: None)
 
     def _toggle_piper(self):
         interface, link = self.can_interface, self.can_link
@@ -1189,10 +1189,11 @@ class ArmDevScreen(Screen):
 
     # 로그를 남기지 않고, 함수 호출이 오면 먼저 멈추는 배경 sim 작업
     BACKGROUND_JOBS = ("mirror", "preview")
-    # 실물 reset: 팔이 움직이기 시작하면 subprocess 가 이 줄을 찍고, GUI 가 레일에 MOVE 0 을 보낸다
-    RAIL_RESET_MARKER = "[reset] 팔 이동 시작 · 레일 MOVE 0"
-    PLAY_PREFIX = "[PLAY] "   # manager/test_play.py PLAY_PREFIX 와 같게 유지 (레일·흡착 요청 줄)
-    PLAY_JOBS = ("test_play", "pack_cycle", "unload_cycle", "goto_xyz", "demo")   # 레일·흡착을 [PLAY] 요청으로 GUI 에 맡기는 작업
+    # 실물 reset: 팔이 움직이기 시작하면 subprocess 가 이 줄 + 목표 mm 를 찍고, GUI 가 레일에 MOVE 를 보낸다
+    RAIL_WITH_ARM_MARKER = "[rail] 팔 이동 시작 · 레일 MOVE"
+    RAIL_WITH_ARM = {"reset": "0.0", "mv_pos": "skills.MV_POS_RAIL_MM"}   # subprocess 안에서 평가
+    PLAY_PREFIX = "[PLAY] "   # manager/play.py PLAY_PREFIX 와 같게 유지 (레일·흡착 요청 줄)
+    PLAY_JOBS = ("pack_cycle", "unload_cycle", "goto_xyz", "demo")   # 레일·흡착을 [PLAY] 요청으로 GUI 에 맡기는 작업
 
     def build(self):
         self.root.title("개발자 — arm")
@@ -1221,10 +1222,7 @@ class ArmDevScreen(Screen):
         for parent_row, label, func in ((row, "reset", "reset"),
                                         (row, "mv_pos", "mv_pos"),
                                         (row, "approach_to_buffer", "approach_to_buffer"),
-                                        (row, "packing", "packing"),
-                                        (row_b, "▶ test play", "test_play"),
-                                        (row_b, "align", "align"),   # 속도는 skills.ALIGN_SPEED_DEG_S 고정
-                                        (row_b, "alignment(unpack)", "alignment_unpack")):
+                                        (row_b, "align(구현 x)", "align")):   # 속도는 skills.ALIGN_SPEED_DEG_S 고정
             ttk.Button(parent_row, text=label, width=18,
                        command=lambda f=func: self._call(f)).pack(side="left", padx=4, pady=2)
         # 적재·하차 사이클 (manager/cycle.py) — 값은 manager/cycle.json, 확정할 것은 manager/cycle.md
@@ -1243,7 +1241,7 @@ class ArmDevScreen(Screen):
         self._job_ok = False           # 지금 작업의 subprocess 가 'OK' 를 찍었는지
         self._last_job = (None, False) # 마지막으로 끝난 작업 (kind, ok) — 미러링 복귀 전에 기록
         self._rail_reset_job = False
-        self._play_rail = "idle"       # test play 레일 상태: idle / moving / done / 실패 이유
+        self._play_rail = "idle"       # [PLAY] 레일 상태: idle / moving / done / 실패 이유
         self._play_wait = None         # GUI 답을 기다리는 요청: "rail" / "SUCTION ON" / "SUCTION OFF"
         self.use_real_call.trace_add("write", self._on_real_toggle)
         # 통합 제어 화면은 제목 옆(헤더 바)에, Arm 화면은 여기(row2)에 둔다
@@ -1270,18 +1268,18 @@ class ArmDevScreen(Screen):
                                     + (" (실물 미러링만 실행 중)" if self.runner.is_running() else "") + "\n"))
             return
         if (self._rail_reset_job or self._job_kind in self.PLAY_JOBS) and LINK.connected:
-            LINK.send("STOP")   # reset / test play / 사이클 중 레일도 함께 정지 (흡착은 그대로 — 상자 낙하 방지)
+            LINK.send("STOP")   # reset / demo / 사이클 중 레일도 함께 정지 (흡착은 그대로 — 상자 낙하 방지)
         self.runner.stop()
 
     def on_output(self, text: str):
         if text.strip() == "OK" and self.runner.is_running():
             self._job_ok = True            # _start_sim_job 스크립트의 성공 표시 (데모 자동 시작이 본다)
-        if self._rail_reset_job and text.startswith(self.RAIL_RESET_MARKER) and self.runner.is_running():
-            LINK.send("MOVE 0.000")
+        if self._rail_reset_job and text.startswith(self.RAIL_WITH_ARM_MARKER) and self.runner.is_running():
+            LINK.send(f"MOVE {float(text.split()[-1]):.3f}")
         if self._job_kind in self.PLAY_JOBS and self.runner.is_running():
             self._play_on_line(text.strip())
 
-    # ---------- test play: subprocess 의 레일·흡착 요청을 아두이노 연결로 처리 ----------
+    # ---------- [PLAY]: subprocess 의 레일·흡착 요청을 아두이노 연결로 처리 ----------
     def _play_reply(self, ok: bool, reason: str = ""):
         self._play_wait = None
         self.runner.send_line("OK" if ok else f"FAIL {reason}")
@@ -1396,7 +1394,7 @@ class ArmDevScreen(Screen):
         if use_real and func in real_skills and self.nav.can_link.mode_pending:
             self.log_q.put(("warn", f"CAN/MOVE_J 전환 결과를 확인한 뒤 {func}를 실행하세요.\n"))
             return
-        if use_real and func in ("reset", *self.PLAY_JOBS) and not LINK.connected:
+        if use_real and func in (*self.RAIL_WITH_ARM, *self.PLAY_JOBS) and not LINK.connected:
             self.log_q.put(("err", f"실물 {func} 은 레일·흡착도 함께 움직입니다 · 아두이노를 먼저 연결하세요 "
                                    "(상단 바의 Arduino 클릭).\n"))
             return
@@ -1404,26 +1402,7 @@ class ArmDevScreen(Screen):
             self.log_q.put(("warn", f"CAN/MOVE_J 전환 결과를 확인한 뒤 {func} 를 실행하세요.\n"))
             return
         self._stop_mirror()
-        self._rail_reset_job = use_real and func == "reset"
-        if func == "test_play":
-            self._play_rail, self._play_wait = "idle", None
-            if use_real:
-                robot_init = (
-                    "import test_play\n"
-                    "    def show_joints(q_deg):\n"
-                    "        s.d.qpos[1:7] = np.radians(q_deg)\n"
-                    "        on_step()\n"
-                    "    def show_rail(mm):\n"
-                    "        s.d.qpos[0] = mm / 1000.0\n"
-                    "        on_step(force=True)"
-                )
-                call = (f"test_play.run_real({self.nav.can_interface!r}, on_feedback=show_joints, "
-                        f"speed_deg_s={speed_deg_s!r}, on_rail=show_rail)")
-            else:
-                robot_init = "import test_play\n    robot = Robot.sim(s.m, s.d, on_step=on_step)"
-                call = f"test_play.run_sim(robot, speed={follow_speed!r})"
-            self._start_sim_job(func, robot_init, call, mirror=use_real, stdin=use_real)
-            return
+        self._rail_reset_job = use_real and func in self.RAIL_WITH_ARM
         if func == "demo":   # demo.py (프로젝트 루트) — reset + XYZ(goto_xyz) 반복
             self._play_rail, self._play_wait = "idle", None
             if use_real:
@@ -1467,16 +1446,16 @@ class ArmDevScreen(Screen):
         if "alignment" in func:
             call = f'skills.alignment(robot, "{func.split("_")[1]}", speed={follow_speed!r})'
         else:
-            call = f"skills.{func}(robot, speed={follow_speed!r})"
+            call = f"skills.{func}(robot, speed={follow_speed!r}" + (", rail_mm=skills.MV_POS_RAIL_MM)" if func == "mv_pos" else ")")
         if use_real and func in real_skills:
             # 시뮬 화면은 on_step 안의 미러가 실물 관절각으로 맞춘다
             robot_init = (
                 "from arm import run_real_skill, power_off_arm\n"
-                "    rail_request = [" + repr(self._rail_reset_job) + "]\n"
+                "    rail_request = [" + (self.RAIL_WITH_ARM[func] if self._rail_reset_job else "None") + "]\n"
                 "    def show_joints(q_deg):\n"
-                "        if rail_request[0]:   # 첫 피드백 = 팔 이동 루프 시작 → GUI 가 레일 MOVE 0 전송\n"
-                "            rail_request[0] = False\n"
-                f"            print({self.RAIL_RESET_MARKER!r}, flush=True)\n"
+                "        if rail_request[0] is not None:   # 첫 피드백 = 팔 이동 루프 시작 → GUI 가 레일 MOVE 전송\n"
+                f"            print({self.RAIL_WITH_ARM_MARKER!r} + f' {{rail_request[0]:.3f}}', flush=True)\n"
+                "            rail_request[0] = None\n"
                 "        s.d.qpos[1:7] = np.radians(q_deg)   # 이동 루프 실측값 (미러가 최신이면 덮어씀)\n"
                 "        on_step()"
             )
@@ -1797,7 +1776,7 @@ class RailDevScreen(Screen):
 
         r1 = ttk.Frame(ctl); r1.pack(fill="x", padx=8, pady=6)
         ttk.Button(r1, text="Initialize", width=20,
-                   command=lambda: self._send("INIT")).pack(side="left", padx=4)
+                   command=lambda: messagebox.askyesno("Initialize 확인", "Initialize: 레일을 움직이지 않고 지금 위치를 0 mm 로 덮어씁니다.\n저장된 레일 위치(기준)가 사라집니다. 레일이 실제 0 위치(끝)에 있을 때만 누르세요.\n\n계속할까요?", icon="warning") and self._send("INIT")).pack(side="left", padx=4)
         ttk.Button(r1, text="Home", width=14,
                    command=lambda: self._send("H")).pack(side="left", padx=4)
         ttk.Button(r1, text="■ STOP", width=10,
@@ -1806,7 +1785,7 @@ class RailDevScreen(Screen):
                    command=lambda: self._send("POS")).pack(side="left", padx=4)
 
         r2 = ttk.Frame(ctl); r2.pack(fill="x", padx=8, pady=6)
-        ttk.Label(r2, text="MOVE (mm, 0~1000)").pack(side="left")
+        ttk.Label(r2, text="MOVE (mm, -1000~1000)").pack(side="left")
         self.move_mm = tk.StringVar(value="100")
         e_move = ttk.Entry(r2, textvariable=self.move_mm, width=10)
         e_move.pack(side="left", padx=(4, 4))
@@ -1854,15 +1833,15 @@ class RailDevScreen(Screen):
 
     def _move(self):
         mm = self._parse(self.move_mm.get())
-        if mm is None or not (0.0 <= mm <= 1000.0):
-            self.log_q.put(("err", f"MOVE 값은 0 ~ 1000 mm: {self.move_mm.get()!r}\n"))
+        if mm is None or not (-1000.0 <= mm <= 1000.0):
+            self.log_q.put(("err", f"MOVE 값은 -1000 ~ 1000 mm: {self.move_mm.get()!r}\n"))
             return
         self._send(f"MOVE {mm:.3f}")
 
     def _measure(self):
         mm = self._parse(self.measured_mm.get())
-        if mm is None or not (0.0 <= mm <= 1000.0):
-            self.log_q.put(("err", "실측 위치는 0~1000 mm로 입력하세요.\n"))
+        if mm is None or not (-1000.0 <= mm <= 1000.0):
+            self.log_q.put(("err", "실측 위치는 -1000~1000 mm로 입력하세요.\n"))
             return
         self._send(f"MEASURE {mm:.3f}")
 
@@ -2058,7 +2037,7 @@ class IntegratedDevScreen(ArmDevScreen, CameraDevScreen, RailDevScreen, SuctionD
             "X 레일 방향 (투입 쪽 0 → 안쪽 +) · Y 폭 · Z 바닥판 위 높이. 점 = 흡착컵 접촉면, 공구축은 +X (면 수직, roll 0) 고정. "
             "레일 위치는 IK 해에서 역산되고 점마다 다르다 (0 ~ 1000 mm 밖이면 해 없음). "
             "실물/시뮬은 Arm 탭 '실물 연동' 체크. "
-            "실물: 팔이 mv_pos 근처여야 하고 (아니면 거부), 레일 INIT · 아두이노 연결 필요. "
+            "실물: 팔은 지금 자세에서 바로 출발 (레일이 먼저 움직이니 주변 확인), 레일 INIT · 아두이노 연결 필요. "
             "순서: 계획 → 시뮬 충돌 검사 → 레일 MOVE (DONE 대기) → pre-place (접촉면 −40 mm) → 5 mm 씩 삽입. "
             "돌아오기는 reset (팔 mv_pos + 레일 0 동시). 시뮬은 MuJoCo 모델값, 실물은 modules/arm/ik/xyz/calib.json 보정값을 쓴다."
         )).pack(anchor="w", padx=8, pady=(0, 6))
@@ -2362,7 +2341,7 @@ class IntegratedDevScreen(ArmDevScreen, CameraDevScreen, RailDevScreen, SuctionD
         self.log_q.put(("done", f"[키보드] 접촉 자세 저장 → {path.name}: {text}\n"))
 
     def _kb_rail(self, direction, fine=False):
-        """레일 이동. INIT 으로 위치를 알면 Rail 탭 MOVE 처럼 'MOVE 현재±step' (0~1000 mm 로 제한).
+        """레일 이동. INIT 으로 위치를 알면 Rail 탭 MOVE 처럼 'MOVE 현재±step' (-1000~1000 mm 로 제한).
         위치를 모르면(INIT 전) 펌웨어 JOG 상대 이동 — JOG 가 들어간 펌웨어를 올린 경우에만 동작."""
         if not LINK.connected:
             self.log_q.put(("warn", "[키보드] 레일: 아두이노를 먼저 연결하세요 (상단 바의 Arduino 클릭).\n"))
@@ -2386,7 +2365,7 @@ class IntegratedDevScreen(ArmDevScreen, CameraDevScreen, RailDevScreen, SuctionD
                                    + ("" if limit == 1000.0 else " (INIT 전 JOG 한계)") + ".\n"))
             return
         if self._kb_rail_mm is not None:
-            target = min(1000.0, max(0.0, self._kb_rail_mm + direction * step))
+            target = min(1000.0, max(-1000.0, self._kb_rail_mm + direction * step))
             if abs(target - self._kb_rail_mm) < 1e-3:
                 self.log_q.put(("warn", f"[키보드] 레일 끝입니다 ({target:g} mm).\n"))
                 return
@@ -2412,8 +2391,8 @@ class IntegratedDevScreen(ArmDevScreen, CameraDevScreen, RailDevScreen, SuctionD
                 target = float(self.kb_rail_goto.get())
             except ValueError:
                 target = math.nan
-        if not (0 <= target <= 1000):
-            self.log_q.put(("err", "[키보드] 레일 목표는 0 ~ 1000 mm 숫자.\n"))
+        if not (-1000 <= target <= 1000):
+            self.log_q.put(("err", "[키보드] 레일 목표는 -1000 ~ 1000 mm 숫자.\n"))
             return
         if self._kb_rail_mm is None:
             self.log_q.put(("warn", "[키보드] 레일 위치를 모름 — INIT(또는 실측 위치 적용) 후 사용하세요. "

@@ -113,7 +113,7 @@ def build(n_boxes: int, tool_length: float = TOOL_LENGTH) -> str:
         '<inertial pos="0 0 .75" mass="3" diaginertia=".05 .05 .05"/>'
         + _box('top_plate', (-.11, -.284, .810), (.13, .284, .822), (.88, .72, .41, 1), 0, 0)
         + _box('cradle_bottom', (-.11, -.152, cs), (.13, .152, cs + .012), (.63, .71, .76, 1), 0, 0)
-        + f'<body name="mount" pos="0 0 {cs}" quat="0 1 0 0">{_piper(tool_length)}</body></body>')
+        + f'<body name="mount" pos="0 0 {cs}" quat="0 0.70710678 0.70710678 0">{_piper(tool_length)}</body></body>')
     boxes = ''.join(
         f'<body name="box{i}" mocap="true" pos="{PARK[0] - .2 * (i % 20)} {PARK[1] + .2 * (i // 20)} {PARK[2]}">'
         f'<geom name="box{i}" type="box" size=".04 .04 .04" rgba=".7 .6 .45 1" contype="0" conaffinity="0"/></body>'

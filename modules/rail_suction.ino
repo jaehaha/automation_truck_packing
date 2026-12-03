@@ -39,7 +39,7 @@ float positionOffset = 0.0;
 
 // Motor side = 1000 mm
 // Opposite side = 0 mm
-const float MIN_MM = 0.0;
+const float MIN_MM = -1000.0;   // 0 아래(모터 반대쪽 너머)도 허용 — 끝 스위치 없음, 소프트 리밋만
 const float MAX_MM = 1000.0;
 const float JOG_MAX_MM = 200.0;   // JOG 한 번에 허용하는 최대 상대 이동 (mm)
 const float HOME_MM = 0.0;
@@ -744,7 +744,7 @@ void processCommand(char* cmd) {
 
   // -----------------------------------
   // JOG : Relative move, INITIALIZE 없이도 가능 (GUI 키보드 모드)
-  //   초기화됨  → REL 과 같음 (0~1000 mm 소프트 리밋 적용)
+  //   초기화됨  → REL 과 같음 (-1000~1000 mm 소프트 리밋 적용)
   //   초기화 전 → 위치를 모르므로 리밋 없이 현재 스텝에서 상대 이동 (한 번 최대 JOG_MAX_MM)
   // -----------------------------------
 

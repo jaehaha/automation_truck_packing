@@ -3,7 +3,7 @@
 구조 (생산자·소비자):
   계획 풀  : 모든 점의 IK (planner.plan: 레일 s + 삽입 관절 행) 를 팔과 상관없이 병렬로 미리 푼다 (multiprocessing, 순서 유지).
   팔       : 앞에서부터 풀린 점을 큐에서 꺼내 reset → XYZ 이동. 아직 안 풀렸으면 풀릴 때까지 기다린다.
-상자마다  reset (레일 0 + 팔 mv_pos = 통합 제어 reset, skills.reset) → XYZ 이동 (goto_xyz.exec_*) 를 반복하고 마지막에 reset.
+상자마다  reset (팔 mv_pos → 레일 0 = 통합 제어 reset, skills.reset) → XYZ 이동 (goto_xyz.exec_*) 를 반복하고 마지막에 reset.
 
 좌표: moves_tmp.json 의 grasp_m 은 로봇 좌표 (m) = 월드 − robot_origin (manager/sequence/moves.json 의 frame 설명).
       XYZ 는 월드 mm 이므로 월드 = grasp_m + ROBOT_ORIGIN_M 으로 바꿔 넘긴다.
@@ -96,15 +96,15 @@ def run_sim(robot, speed: float = 0.3, free=None, path=MOVES_PATH) -> bool:
 
 # ------------------------------------------------------------ 실물
 def run_real(channel, on_feedback=None, speed_deg_s: float = 30.0, on_rail=None, free=None, path=MOVES_PATH) -> bool:
-    """팔은 한 번 enable 한 채로 전부 돈다. 레일·reset 은 test_play 와 같은 [PLAY] 요청으로 GUI 가 보낸다."""
-    import test_play
+    """팔은 한 번 enable 한 채로 전부 돈다. 레일·reset 은 manager/play.py 의 [PLAY] 요청으로 GUI 가 보낸다."""
+    import play
     from arm import real_arm_session
 
     def home(arm):
-        """통합 제어 reset (skills.reset) 과 같이 레일 0 과 팔 mv_pos 를 동시에."""
-        test_play._request("RAIL_START 0.000")
+        """통합 제어 reset (skills.reset) 과 같이 팔 mv_pos 가 끝난 뒤 레일 0."""
         skills.reset_real(arm, on_feedback=on_feedback, speed_deg_s=speed_deg_s)
-        test_play._request("RAIL_WAIT")
+        play.request("RAIL_START 0.000")
+        play.request("RAIL_WAIT")
         if on_rail is not None:
             on_rail(0.0)
 

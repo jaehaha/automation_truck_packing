@@ -91,11 +91,12 @@ def main():
     cfg, loaded, rig = config(), loaded_file(), FakeRig([0, 12])
     assert cfg.problems("pack", real=False) == [], cfg.problems("pack", real=False)
     assert cycle.pack(rig, cfg, loaded) == 2
-    one = ["approach", "align 0", "suction ON", "travel 600 x2 동시", "rows place A1 x2", "suction OFF", "travel 0 x2 동시"]
+    back = f"x{len(skills.APPROACH_TO_BUFFER_PATH_DEG)}"   # 관측 자세에서 이동 자세로 되돌아가는 행 수 (approach 경로 길이)
+    one = ["approach", "align 0", "suction ON", f"travel 600 {back} 동시", "rows place A1 x2", "suction OFF", "travel 0 x2 동시"]
     assert rig.log[:8] == ["travel 0 x1 동시", *one], rig.log[:8]
-    assert rig.log[8:15] == ["approach", "align 12", "suction ON", "travel 600 x2 동시", "rows place B1 x1", "suction OFF",
+    assert rig.log[8:15] == ["approach", "align 12", "suction ON", f"travel 600 {back} 동시", "rows place B1 x1", "suction OFF",
                              "travel 0 x1 동시"], rig.log[8:15]
-    assert rig.log[15:] == ["approach", "rows 이동 자세 x2"], rig.log[15:]      # 마커 없음 → 이동 자세로 끝
+    assert rig.log[15:] == ["approach", f"rows 이동 자세 {back}"], rig.log[15:]      # 마커 없음 → 이동 자세로 끝
     assert loaded.boxes == {0: "A1", 12: "B1"}
     print("2) 적재 순서 OK:", " → ".join(one))
 
@@ -112,7 +113,7 @@ def main():
 
     rig = FakeRig([0])
     cycle.pack(rig, config(move_rail_with_arm=False), loaded_file())
-    assert "travel 600 x2 순차" in rig.log
+    assert f"travel 600 {back} 순차" in rig.log
     # 되돌아가는 길: place 행을 거꾸로 (마지막 행 제외) + mv_pos
     back = cycle._back(cfg.rows("low"))
     assert np.allclose(back[0], EXAMPLE["motions"]["low"][0]) and np.allclose(back[1], skills.MV_POS_DEG)
@@ -156,7 +157,7 @@ def main():
     print("4) 시뮬: 적재 3개 → 하차 3개 완료, 끝 자세 = 이동 자세")
 
     # 5) 실물 경로 (RealRig) — 가짜 팔, 가짜 GUI 응답. 레일을 먼저 출발시키고 팔을 움직인 뒤 레일 도착을 기다리는지
-    import test_play
+    import play
 
     class FakeArm:
         def __init__(self):
@@ -167,26 +168,27 @@ def main():
         def hold(self):       pass
 
     events = []
-    real_move, real_align, real_request = skills._move_real, skills.align_real, test_play._request
+    real_move, real_align, real_request = skills._move_real, skills.align_real, play.request
     skills._move_real = lambda arm, goal, on_feedback=None, speed_deg_s=30.0, name="": (
         events.append(f"arm {name}"), arm.command(goal))[0]
     skills.align_real = lambda arm, on_feedback=None, speed_deg_s=30.0, expect_id=None, wait_s=0.0: (
         events.append(f"align expect={expect_id} wait={wait_s:g}"), 6 if expect_id is None else expect_id)[1]
-    test_play._request = lambda command: events.append(command)
+    play.request = lambda command: events.append(command)
     try:
         rig = cycle.RealRig(FakeArm(), speed_deg_s=30.0, on_rail=lambda mm: events.append(f"shown {mm:g}"))
         loaded = loaded_file()
         assert cycle.pack(rig, cfg, loaded, max_boxes=1) == 1 and loaded.boxes == {6: "A2"}
         grip = events.index("SUCTION ON")
         assert events[grip - 1] == "align expect=None wait=0"
-        assert events[grip + 1:grip + 6] == ["RAIL_START 440.000", "arm 이동 1/2", "arm 이동 2/2", "RAIL_WAIT", "shown 440"], \
-            events[grip + 1:grip + 6]
-        assert events[grip + 6:grip + 9] == ["arm place A2 1/2", "arm place A2 2/2", "SUCTION OFF"], events[grip + 6:grip + 9]
+        n = len(skills.APPROACH_TO_BUFFER_PATH_DEG)
+        moves = [f"arm 이동 {i}/{n}" for i in range(1, n + 1)]
+        assert events[grip + 1:grip + 4 + n] == ["RAIL_START 440.000", *moves, "RAIL_WAIT", "shown 440"], events[grip + 1:grip + 4 + n]
+        assert events[grip + 4 + n:grip + 7 + n] == ["arm place A2 1/2", "arm place A2 2/2", "SUCTION OFF"], events[grip + 4 + n:grip + 7 + n]
         events.clear()
         assert cycle.unload(rig, cfg, loaded) == 1 and loaded.boxes == {}
         assert "align expect=6 wait=2" in events and events.index("SUCTION ON") < events.index("RAIL_START 50.000")
     finally:
-        skills._move_real, skills.align_real, test_play._request = real_move, real_align, real_request
+        skills._move_real, skills.align_real, play.request = real_move, real_align, real_request
     print("5) 실물 경로: 흡착 ON → 레일 출발 → 팔 이동 → 레일 도착 대기 → place → 흡착 OFF, 하차는 그 상자의 마커 ID 만 align")
 
     # 6) align_real: 기다려도 마커가 없으면 NoMarker (팔은 안 움직임), 맞추는 도중 놓치면 NoMarker 가 아닌 오류

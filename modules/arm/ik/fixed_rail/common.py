@@ -1,4 +1,8 @@
-"""면 도달 실험 공통: 치수, 목표 자세, numpy FK (piper_sdk 와 같은 수정 DH), 벽 안쪽 검사."""
+"""면 도달 실험 공통: 치수, 목표 자세, numpy FK (piper_sdk 와 같은 수정 DH), 벽 안쪽 검사.
+
+좌표계 = "캐리지 프레임": x 레일 방향(안쪽 +), y 월드 −y, z 아래. PiPER 는 이 프레임에서 z 축으로 MOUNT_YAW_DEG 돌려 달려 있다
+(단자(base −x) 가 오른쪽 벽(월드 −y) 을 봄 → base +x = 월드 +y). 회전축이 J1 축이라 fk 의 J1 오프셋 하나로 반영한다:
+이 파일의 q 는 실물 관절각 그대로이고, 캐리지 프레임 자세 = piper_sdk FK 를 Rz(MOUNT_YAW_DEG) 로 돌린 것. 치수·벽·공구축은 그대로다."""
 import sys
 from pathlib import Path
 
@@ -52,7 +56,8 @@ def flange_goals(tool: str, offset_mm: float) -> tuple[np.ndarray, np.ndarray]:
 # ---- numpy FK: piper_sdk C_PiperForwardKinematics(dh_is_offset=1) 와 같은 수정 DH
 _A = np.array([0, 0, 285.03, -21.98, 0, 0]) / 1000.0
 _ALPHA = np.array([0, -np.pi / 2, 0, np.pi / 2, -np.pi / 2, np.pi / 2])
-_THETA0 = np.array([0, -np.pi * 172.22 / 180, -102.78 / 180 * np.pi, 0, 0, 0])
+MOUNT_YAW_DEG = -90     # 캐리지 프레임에서 본 PiPER base 의 z 회전. 0 이면 base +x = 레일 방향 (예전 장착)
+_THETA0 = np.array([np.radians(MOUNT_YAW_DEG), -np.pi * 172.22 / 180, -102.78 / 180 * np.pi, 0, 0, 0])
 _D = np.array([123, 0, 0, 250.75, 0, 91]) / 1000.0
 
 
@@ -89,14 +94,16 @@ def inside_walls(links: np.ndarray) -> np.ndarray:
 
 
 def check_fk_against_sdk(n=300, seed=0) -> float:
-    """numpy FK 와 piper_sdk FK 의 플랜지 위치 차이 최댓값 [mm]."""
+    """numpy FK 와 piper_sdk FK (base_link 기준 → Rz(MOUNT_YAW_DEG) 로 캐리지 프레임) 의 플랜지 차이 최댓값 [mm / deg]."""
     from piper_sdk import C_PiperForwardKinematics
     sdk, rng = C_PiperForwardKinematics(), np.random.default_rng(seed)
     q = rng.uniform(JOINT_LO, JOINT_HI, size=(n, 6))
     mine = fk(q)[:, 5]
+    c, s_ = np.cos(np.radians(MOUNT_YAW_DEG)), np.sin(np.radians(MOUNT_YAW_DEG))
+    Rm = np.array([[c, -s_, 0, 0], [s_, c, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]])
     worst = 0.0
     for qi, Ti in zip(q, mine):
-        P = skills._pose_from_sdk(sdk.CalFK(list(qi))[-1])
+        P = Rm @ skills._pose_from_sdk(sdk.CalFK(list(qi))[-1])
         worst = max(worst, np.linalg.norm(P[:3, 3] - Ti[:3, 3]) * 1000,
                     np.degrees(np.arccos(np.clip((np.trace(P[:3, :3].T @ Ti[:3, :3]) - 1) / 2, -1, 1))) )
     return worst
